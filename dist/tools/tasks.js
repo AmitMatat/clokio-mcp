@@ -2,7 +2,7 @@ import { basename } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { z } from 'zod';
 import { markdownToHtml, escapeHtml, IMAGE_EXT, VIDEO_EXT } from '../markdown.js';
-import { request, requestUpload } from '../client.js';
+import { ClokioApiError, request, requestUpload } from '../client.js';
 import { idAliasShape, registerTool, withIdAlias } from './helpers.js';
 import { asAttachmentArray, downloadAttachment, downloadTaskMedia, inlineMediaRows, safeAttachmentName, stampIsLatest, } from '../attachments.js';
 /** See employees.ts - the same stable-identifier rule applies to task filters. */
@@ -447,10 +447,28 @@ export async function planCommentFiles(paths) {
  * own (never inside a paragraph, which the web editor cannot hold); anything
  * else becomes a task attachment linked as "📎 name" to its people-facing,
  * absolute url. An older server without `url` gets the same web route on
- * this server's base URL. The upload is credited to the key's default actor,
- * not to the comment's author: a code outside the organisation would refuse it.
+ * this server's base URL. Admin mode credits the upload to the key's default
+ * actor, not to the comment's author (a code outside the organisation would
+ * refuse it); employee mode sends no uploaded_by at all, because the key's own
+ * employee is the uploader.
  */
 export async function commentFileBlock(cfg, taskId, file) {
+    try {
+        return await commentFileBlockUnchecked(cfg, taskId, file);
+    }
+    catch (e) {
+        // An older server has neither employee route: Laravel answers an unmatched
+        // route with "The route api/employee/tasks/{id}/media could not be found."
+        // (or a bare "Not Found"). A real "Task not found." 404 stays the
+        // server's own answer.
+        if (cfg.mode === 'employee' && e instanceof ClokioApiError && e.status === 404 && !/task not found/i.test(e.message) && /could not be found|^not found\.?$/i.test(e.message.trim())) {
+            throw new Error('The Clokio server does not support files in comments for personal keys yet (it needs the backend ' +
+                'released with fix/employee-comment-files); nothing was posted.');
+        }
+        throw e;
+    }
+}
+async function commentFileBlockUnchecked(cfg, taskId, file) {
     if (file.inline) {
         const media = await requestUpload(cfg, `/tasks/${taskId}/media`, file.path);
         if (!media?.url)
@@ -491,7 +509,11 @@ export async function commentHtmlWithFiles(cfg, taskId, text, paths) {
             // Inline media is stored for the comment only and is not listed among
             // the task's attachments, so say which kind each uploaded file was.
             const done = files.slice(0, i).map((f) => `${f.name} (${f.inline ? 'shown inline, not listed among the task attachments' : 'task attachment'})`);
-            throw new Error(`${e.message}${done.length ? ` Already uploaded (no comment was posted): ${done.join(', ')}.` : ''}`);
+            const docs = files.slice(0, i).filter((f) => !f.inline).map((f) => f.name);
+            const left = cfg.mode === 'employee' && docs.length
+                ? ` ${docs.join(', ')} ${docs.length === 1 ? 'is' : 'are'} now in the task's Files section; removing ${docs.length === 1 ? 'it' : 'them'} may need someone with edit rights.`
+                : '';
+            throw new Error(`${e.message}${done.length ? ` Already uploaded (no comment was posted): ${done.join(', ')}.` : ''}${left}`);
         }
     }
     return blocks.length ? text + blocks.join('') : text;

@@ -15,6 +15,10 @@ answers 404 to a comment with files.
 - Employee mode: `clokio_upload_task_attachment` says it needs edit rights and points at `file_paths`.
 - `clokio_add_task_comment` (employee mode) says a file attached in a chat window is not on disk and
   must be saved first (the field report's `ENOENT`).
+- A server without the two routes (a 404 that is not "Task not found.") now gets a clear error: the
+  server does not support files in comments for personal keys yet, nothing was posted.
+- When an upload fails after documents already went in, the error lists them as now in the task's
+  Files section and says removing them may need someone with edit rights.
 - Test: `test/comment-files-employee-7616.mjs`.
 
 ## 0.43.0
