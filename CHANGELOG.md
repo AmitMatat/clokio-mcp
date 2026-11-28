@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.44.0
+
+Files inside a comment in employee mode (task #7616, field report 2026-11-26).
+**Backend dependency:** the Clokio backend with `POST /api/employee/tasks/{id}/comment-attachments`
+and `POST /api/employee/tasks/{id}/media` (branch `fix/employee-comment-files`); an older server
+answers 404 to a comment with files.
+
+- Employee mode (`CLOKIO_EMPLOYEE_KEY`): `clokio_add_task_comment` takes `file_paths`, as in admin
+  mode. An image or video is shown inline (`/tasks/{id}/media`), a document becomes a 📎 link
+  (`/tasks/{id}/comment-attachments`). Both need only the right to comment, like the comment box on
+  the web; the Files-tab upload, which needs edit rights and answered 403 to a person who may only
+  comment, is no longer used for this. The same checks run before anything is uploaded.
+- Employee mode: `clokio_upload_task_attachment` says it needs edit rights and points at `file_paths`.
+- `clokio_add_task_comment` (employee mode) says a file attached in a chat window is not on disk and
+  must be saved first (the field report's `ENOENT`).
+- Test: `test/comment-files-employee-7616.mjs`.
+
 ## 0.43.0
 
 Phone calls (Tickets > Calls). **Backend dependency:** the Clokio backend with

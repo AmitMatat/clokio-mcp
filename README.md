@@ -67,7 +67,9 @@ talks to `/api/employee` with `X-Employee-Key`, announces who it is acting as at
 registers only what that surface allows: your assigned-task queue, reading and creating
 tasks where you may, updating, commenting, attachments, logging time, and the whole Docs
 module. Nothing takes an `employee_code` to credit a writer: the key is the identity, and a
-`403` from Clokio means you may not do that in that project. `CLOKIO_TOOLSETS` may name
+`403` from Clokio means you may not do that in that project. Files in a comment
+(`clokio_add_task_comment` with `file_paths`) need only comment rights, as on the web; the
+task's Files section (`clokio_upload_task_attachment`) needs edit rights. `CLOKIO_TOOLSETS` may name
 `tasks` and/or `docs` (`clokio_whoami` and `clokio_list_projects` are always on);
 `CLOKIO_DEFAULT_ACTOR` is refused. Employee mode needs a Clokio server with
 `GET /api/employee/me` (app.clokio.io has it since 2026-10-26). If the startup check cannot

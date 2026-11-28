@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { markdownToHtml } from '../markdown.js';
 import { ClokioConfig, request, requestUpload, seg } from '../client.js';
 import { VERSION } from '../version.js';
-import { ESTIMATED_HOURS_MAX } from './tasks.js';
+import { ESTIMATED_HOURS_MAX, commentHtmlWithFiles } from './tasks.js';
 import { downloadAttachment } from '../attachments.js';
 import { idAliasShape, registerTool, withIdAlias } from './helpers.js';
 
@@ -120,16 +120,34 @@ export function registerEmployeeModeTools(server: McpServer, config: ClokioConfi
     mutates: true,
     description:
       `Comment on a task the person may comment on, as them. ${ACTS} Markdown is converted to HTML. ` +
-      'TO MENTION SOMEONE, write @ followed by their full name as Clokio spells it; it becomes a real mention and notifies them.',
-    schema: { ...idAliasShape('task_id', 'The task id'), body: z.string().min(1).max(65535) },
-    handler: withIdAlias('task_id', (args, cfg) =>
-      request(cfg, `/tasks/${seg(args.id)}/comments`, { method: 'POST', body: { body: htmlField(args.body, 'body', true) } })),
+      'TO MENTION SOMEONE, write @ followed by their full name as Clokio spells it; it becomes a real mention and notifies them. ' +
+      'TO PUT FILES IN THE COMMENT, pass file_paths (files on THIS machine; a file attached in a chat window is not on disk, so save it first): ' +
+      'an image or video is shown inline, a document (PDF, Office, text, csv, zip, md, json, html) becomes a 📎 link inside the comment and is also ' +
+      'listed among the task\'s files - the same as dropping the file into the comment box on the web, and allowed to anyone who may comment. ' +
+      'Each file up to 94 MB; a video over 50 MB is linked rather than shown inline. Other types (rar, 7z, svg, mp3, exe and the like) are refused. ' +
+      'Files are checked before anything is uploaded.',
+    schema: {
+      ...idAliasShape('task_id', 'The task id'),
+      body: z.string().min(1).max(65535),
+      file_paths: z
+        .array(z.string().min(1))
+        .max(10)
+        .optional()
+        .describe('Files on THIS machine to place in the comment, in order, after the text (task #7616)'),
+    },
+    handler: withIdAlias('task_id', async (args, cfg) => {
+      const text = htmlField(args.body, 'body', true) as string;
+      const html = await commentHtmlWithFiles(cfg, args.id, text, args.file_paths ?? []);
+      return request(cfg, `/tasks/${seg(args.id)}/comments`, { method: 'POST', body: { body: html } });
+    }),
   });
 
   registerTool(server, config, {
     name: 'clokio_upload_task_attachment',
     mutates: true,
-    description: `Upload a LOCAL FILE to a task as an attachment, uploaded by the person. ${ACTS}`,
+    description:
+      `Upload a LOCAL FILE to the task's Files section, uploaded by the person. ${ACTS} This needs EDIT rights on the project ` +
+      '(a 403 otherwise). To put a file in a comment, which anyone who may comment can do, use clokio_add_task_comment with file_paths.',
     schema: { ...idAliasShape('task_id', 'The task id'), file_path: z.string().describe('Path to a file on THIS machine') },
     handler: withIdAlias('task_id', (args, cfg) => requestUpload(cfg, `/tasks/${seg(args.id)}/attachments`, args.file_path)),
   });

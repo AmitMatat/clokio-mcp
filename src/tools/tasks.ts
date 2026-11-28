@@ -536,15 +536,45 @@ export async function commentFileBlock(cfg: ClokioConfig, taskId: number, file: 
       ? `<video src="${src}" controls></video>`
       : `<p><img src="${src}" alt="${escapeHtml(file.name)}"></p>`;
   }
+  // Employee mode: the comment-rights upload (POST /tasks/{id}/comment-attachments,
+  // canComment like the web's comment box), never the Files-tab route, which
+  // needs edit rights; the key is the uploader, so no uploaded_by field.
   const att = await requestUpload<{ id?: number; file_name?: string; url?: string }>(
     cfg,
-    `/tasks/${taskId}/attachments`,
+    cfg.mode === 'employee' ? `/tasks/${taskId}/comment-attachments` : `/tasks/${taskId}/attachments`,
     file.path,
-    { uploaded_by_employee_code: cfg.defaultActor },
+    cfg.mode === 'employee' ? undefined : { uploaded_by_employee_code: cfg.defaultActor },
   );
   const href = att?.url ?? (att?.id != null ? `${cfg.baseUrl}/tasks/attachments/${att.id}/download` : null);
   if (!href) throw new Error(`The upload of ${file.name} answered no attachment id.`);
   return `<p><a href="${escapeHtml(href)}">📎 ${escapeHtml(att.file_name ?? file.name)}</a></p>`;
+}
+
+/**
+ * The comment's HTML with its files placed after the text, for both modes.
+ * Every file is checked first (exists, readable, within the caps) and the
+ * body's room for them, so a bad file or an over-long body refuses the call
+ * before anything reaches the task. Uploads then run one at a time (each file
+ * is read into memory whole); if an upload still fails midway, the files
+ * already uploaded stay on the task and the error says so. The caller posts.
+ */
+export async function commentHtmlWithFiles(cfg: ClokioConfig, taskId: number, text: string, paths: string[]): Promise<string> {
+  const files = await planCommentFiles(paths);
+  if (text.length + files.length * FILE_BLOCK_CHARS > COMMENT_MAX_CHARS) {
+    throw new Error(`The comment with its ${files.length} file(s) would pass the ${COMMENT_MAX_CHARS}-character limit; shorten the text. Nothing was uploaded.`);
+  }
+  const blocks: string[] = [];
+  for (const [i, file] of files.entries()) {
+    try {
+      blocks.push(await commentFileBlock(cfg, taskId, file));
+    } catch (e) {
+      // Inline media is stored for the comment only and is not listed among
+      // the task's attachments, so say which kind each uploaded file was.
+      const done = files.slice(0, i).map((f) => `${f.name} (${f.inline ? 'shown inline, not listed among the task attachments' : 'task attachment'})`);
+      throw new Error(`${(e as Error).message}${done.length ? ` Already uploaded (no comment was posted): ${done.join(', ')}.` : ''}`);
+    }
+  }
+  return blocks.length ? text + blocks.join('') : text;
 }
 
 export function registerTaskTools(server: McpServer, config: ClokioConfig): void {
@@ -1190,31 +1220,11 @@ export function registerTaskTools(server: McpServer, config: ClokioConfig): void
         .describe('Files on THIS machine to place in the comment, in order, after the text (task #7616)'),
     },
     handler: withIdAlias('task_id', async (args, cfg) => {
-      // Every file is checked first (exists, readable, within the caps) and
-      // the body's room for them, so a bad file or an over-long body refuses
-      // the call before anything reaches the task. Uploads then run one at a
-      // time (each file is read into memory whole); if an upload still fails
-      // midway, the files already uploaded stay on the task and the error says so.
-      const text = markdownToHtml(args.body);
-      const files = await planCommentFiles(args.file_paths ?? []);
-      if (text.length + files.length * FILE_BLOCK_CHARS > COMMENT_MAX_CHARS) {
-        throw new Error(`The comment with its ${files.length} file(s) would pass the ${COMMENT_MAX_CHARS}-character limit; shorten the text. Nothing was uploaded.`);
-      }
-      const blocks: string[] = [];
-      for (const [i, file] of files.entries()) {
-        try {
-          blocks.push(await commentFileBlock(cfg, args.id, file));
-        } catch (e) {
-          // Inline media is stored for the comment only and is not listed among
-          // the task's attachments, so say which kind each uploaded file was.
-          const done = files.slice(0, i).map((f) => `${f.name} (${f.inline ? 'shown inline, not listed among the task attachments' : 'task attachment'})`);
-          throw new Error(`${(e as Error).message}${done.length ? ` Already uploaded (no comment was posted): ${done.join(', ')}.` : ''}`);
-        }
-      }
+      const html = await commentHtmlWithFiles(cfg, args.id, markdownToHtml(args.body), args.file_paths ?? []);
       return request(cfg, `/tasks/${args.id}/comments`, {
         method: 'POST',
         body: {
-          body: blocks.length ? text + blocks.join('') : text,
+          body: html,
           author_employee_code: args.author_employee_code ?? cfg.defaultActor,
           notify: args.notify,
         },
