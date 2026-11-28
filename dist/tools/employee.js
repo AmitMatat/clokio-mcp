@@ -120,10 +120,8 @@ export function registerEmployeeModeTools(server, config) {
                 .describe('Files on THIS machine to place in the comment, in order, after the text (task #7616)'),
         },
         handler: withIdAlias('task_id', async (args, cfg) => {
+            // required = true: htmlField throws on an empty body, so the text is set.
             const text = htmlField(args.body, 'body', true);
-            if (text === undefined || text === null) {
-                throw new Error('The body is empty once converted to HTML. Write some text, or leave the comment out.');
-            }
             const html = await commentHtmlWithFiles(cfg, args.id, text, args.file_paths ?? []);
             return request(cfg, `/tasks/${seg(args.id)}/comments`, { method: 'POST', body: { body: html } });
         }),
