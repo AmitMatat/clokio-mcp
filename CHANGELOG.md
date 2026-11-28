@@ -20,6 +20,9 @@ answers 404 to a comment with files.
 - When an upload fails after documents already went in, the error lists them as now in the task's
   Files section and says removing them may need someone with edit rights.
 - Test: `test/comment-files-employee-7616.mjs`.
+- CRM activities: `outcome` on `clokio_create_crm_activity` and `clokio_complete_crm_activity` takes a multi-line
+  meeting summary up to 5000 characters (was 500, one line). **Backend dependency:** the server release with
+  `feature/crm-meeting-summary`; an older server refuses an outcome over 500 characters.
 
 ## 0.43.0
 

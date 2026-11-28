@@ -66,7 +66,7 @@ const sharedFields = {
   priority: priority.nullable().optional().describe('low, normal or high; null clears'),
   location: z.string().max(255).nullable().optional().describe('Calendar activities only'),
   video_url: z.string().max(500).nullable().optional().describe('Calendar activities only; an http or https link'),
-  outcome: z.string().max(500).nullable().optional().describe('What came of it, plain text, one line'),
+  outcome: z.string().max(5000).nullable().optional().describe('What came of it: a plain text meeting summary, several lines allowed, up to 5000 characters'),
 };
 
 export function registerCrmActivityTools(server: McpServer, config: ClokioConfig): void {
@@ -170,7 +170,7 @@ export function registerCrmActivityTools(server: McpServer, config: ClokioConfig
       WRITES_ON + BUSY + WRAPPED + ACTS,
     schema: {
       id: activityId,
-      outcome: z.string().max(500).nullable().optional().describe('What came of it, plain text, one line'),
+      outcome: z.string().max(5000).nullable().optional().describe('What came of it: a plain text meeting summary, several lines allowed, up to 5000 characters'),
     },
     mutates: true,
     handler: async (args, cfg) =>
