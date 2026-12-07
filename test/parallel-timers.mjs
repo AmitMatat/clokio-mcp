@@ -1,4 +1,4 @@
-// Several running timers (0.45.0, backend feature/parallel-timers): the timer
+// Several running timers (0.46.0, backend feature/parallel-timers): the timer
 // tools send the new fields to the routes the backend serves, and no tool
 // description still talks about "the running timer" (there can be several).
 //

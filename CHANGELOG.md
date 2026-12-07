@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.45.0
+## 0.46.0
 
 Several running timers. **Backend dependency:** the Clokio backend with `feature/parallel-timers`
 (`replace_entry_id`, `entry_id`, `POST /timer/stop-all`, `entries` on `GET /timer/active`); an older server
@@ -16,6 +16,21 @@ ignores or refuses the new fields.
 - `clokio_get_active_timer` returns `entries` (every running timer, oldest first) and `entry` (the newest).
 - Descriptions no longer assume a single timer: with several timers an overlap is refused only on the same task, and `clokio_update_time_entry` names that rule. `clokio_stop_timer` documents the backend's 404 `ENTRY_NOT_FOUND` for an `entry_id` that is not the person's running timer (409 stays for nothing running with no id). `clokio_stop_all_timers` needs a backend with `POST /api/v1/timer/stop-all`.
 - Test: `test/parallel-timers.mjs`.
+
+## 0.45.0
+
+Voice notes and phone calls in a ticket (ticket 5328, 2026-12-07).
+**Backend dependency:** the Clokio backend with `attachments[].transcript` on ticket messages
+(branch `fix/transcription-out-of-credit`); an older server sends no transcript, and nothing breaks.
+
+- `clokio_get_ticket` and `clokio_list_ticket_messages` print a voice note's transcript under its
+  files line (`[voice note #id transcript:]`), wrapped as untrusted customer content. Only notes
+  someone already transcribed in Clokio carry one; reading never transcribes. `max_chars` cuts it.
+- A phone call's facts, AI summary and transcript are now printed. The server always sent `call`,
+  and the tool description pointed at `call.transcript`, but the printout dropped it.
+- An outgoing call nobody answered (`kind: call`) is printed as `INTERNAL CALL`, never as a reply
+  to the customer.
+- Test: `test/voice-transcript-045.mjs`.
 
 ## 0.44.0
 

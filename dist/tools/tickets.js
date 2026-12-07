@@ -315,8 +315,51 @@ function filesLine(m) {
     });
     return `\n[files: ${items.join('; ')} - read with clokio_download_ticket_attachment]`;
 }
+/**
+ * 0.45.0: a voice note's transcript (what the customer SAID), wrapped as untrusted.
+ * Only notes someone already transcribed in Clokio carry one; reading never transcribes.
+ */
+function transcriptsLine(m, maxChars) {
+    return m.attachments
+        .filter((f) => typeof f.transcript === 'string' && f.transcript.trim() !== '')
+        .map((f) => {
+        const text = maxChars ? truncateBody(f.transcript, maxChars) : f.transcript;
+        return `\n[voice note ${typeof f.id === 'number' ? `#${f.id} ` : ''}transcript:]\n${wrapUntrusted(text)}`;
+    })
+        .join('');
+}
+/**
+ * 0.45.0: a phone call's facts, transcript and AI summary. The server always sent
+ * `call`; the printout dropped it, so a call's transcript never reached the caller.
+ */
+function callLine(m, maxChars) {
+    const c = m.call;
+    if (!c)
+        return '';
+    const facts = [
+        c.direction ? `${c.direction} call` : 'call',
+        c.status ?? null,
+        typeof c.duration_sec === 'number' && c.duration_sec > 0 ? `${c.duration_sec}s` : null,
+        c.agent?.name ? `agent ${c.agent.name}${c.agent.employee_code ? ` (${c.agent.employee_code})` : ''}` : null,
+        c.has_recording ? 'recorded' : null,
+    ].filter(Boolean).join(', ');
+    let out = `\n[${facts}]`;
+    if (c.summary && Array.isArray(c.summary.bullets) && c.summary.bullets.length) {
+        const lines = [
+            ...c.summary.bullets.map((b) => `- ${b}`),
+            c.summary.request ? `Request: ${c.summary.request}` : '',
+            c.summary.next_step ? `Next step: ${c.summary.next_step}` : '',
+        ].filter(Boolean).join('\n');
+        out += `\n[call summary (AI):]\n${wrapUntrusted(lines)}`;
+    }
+    if (typeof c.transcript === 'string' && c.transcript.trim() !== '') {
+        const text = maxChars ? truncateBody(c.transcript, maxChars) : c.transcript;
+        out += `\n[call transcript:]\n${wrapUntrusted(text)}`;
+    }
+    return out;
+}
 export function renderMessage(m, opts = {}) {
-    const files = filesLine(m);
+    const files = filesLine(m) + transcriptsLine(m, opts.maxChars) + callLine(m, opts.maxChars);
     // #2b (0.23.0): every message names its id, so a draft or a message can be referred to.
     const at = `[${m.created_at}]${typeof m.id === 'number' ? ` message #${m.id}` : ''}`;
     if (m.kind === 'event') {
@@ -338,6 +381,11 @@ export function renderMessage(m, opts = {}) {
             return `${at} REPLY DRAFT (${m.draft.state}) - not sent; a person reviews and sends it${next} - by ${who(m)}:\n${text}${composeLine(m.draft.compose)}${files}`;
         }
         return `${at} INTERNAL NOTE - never send to the customer - by ${who(m)}:\n${text}${files}`;
+    }
+    // 0.45.0: an outgoing call nobody answered (server kind `call`, internal): no
+    // words reached the customer, so it is never shown as a reply.
+    if (m.kind === 'call') {
+        return `${at} INTERNAL CALL - not answered, nothing was said to the customer - by ${who(m)}${files}`;
     }
     if (m.forward) {
         return `${at} INTERNAL FORWARD - a side thread with someone else, not the customer - ${who(m)}:\n${wrapUntrusted(body)}${files}`;
