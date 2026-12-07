@@ -7,7 +7,7 @@
  * credential and redirect handling. This module never fetches; it only decides
  * what to DO with what it was given.
  */
-import { assertLocalFiles, ClokioApiError, looksLikeText, requestRawBytes, seg, } from './client.js';
+import { assertLocalFiles, ClokioApiError, looksLikeText, requestRawBytes, seg, transportOf, } from './client.js';
 import { mcpContent } from './tools/helpers.js';
 import { wrapInline, wrapUntrusted } from './untrusted.js';
 /**
@@ -78,13 +78,22 @@ async function extractPdfText(buffer) {
         await doc.destroy();
     }
 }
-function capText(text) {
+/**
+ * A "Pass save_path ..." sentence, with its leading space, over stdio; empty
+ * in HTTP mode, where save_path does not exist (the remote connector has no
+ * local disk, and registerTool removed the parameter).
+ */
+function saveHint(config, sentence) {
+    return transportOf(config) === 'stdio' ? ` ${sentence}` : '';
+}
+function capText(config, text) {
     if (text.length <= TEXT_INLINE_LIMIT)
         return { body: text, truncated: false };
     return {
         body: text.slice(0, TEXT_INLINE_LIMIT) +
-            `\n\n[...truncated. ${(text.length - TEXT_INLINE_LIMIT).toLocaleString()} more characters not shown. ` +
-            'Pass save_path to write the whole file to disk.]',
+            `\n\n[...truncated. ${(text.length - TEXT_INLINE_LIMIT).toLocaleString()} more characters not shown.` +
+            saveHint(config, 'Pass save_path to write the whole file to disk.') +
+            ']',
         truncated: true,
     };
 }
@@ -354,7 +363,7 @@ export async function renderDownload(config, buffer, contentType, opts) {
     if (ext === 'pdf' || contentType.includes('application/pdf')) {
         try {
             const { text, pages } = await extractPdfText(buffer);
-            const { body, truncated } = capText(text);
+            const { body, truncated } = capText(config, text);
             return {
                 kind: 'pdf',
                 pages,
@@ -367,7 +376,8 @@ export async function renderDownload(config, buffer, contentType, opts) {
             return {
                 kind: 'pdf',
                 error: `Could not extract text from this PDF: ${e.message}. ` +
-                    'It may be encrypted or image-only. Pass save_path to write the raw file to disk.',
+                    'It may be encrypted or image-only.' +
+                    saveHint(config, 'Pass save_path to write the raw file to disk.'),
                 file_size: buffer.byteLength,
             };
         }
@@ -382,7 +392,7 @@ export async function renderDownload(config, buffer, contentType, opts) {
         catch (e) {
             return {
                 kind: 'zip',
-                error: `Could not list this ZIP: ${e.message}. Pass save_path to write it to disk.`,
+                error: `Could not list this ZIP: ${e.message}.` + saveHint(config, 'Pass save_path to write it to disk.'),
                 file_size: buffer.byteLength,
             };
         }
@@ -392,8 +402,8 @@ export async function renderDownload(config, buffer, contentType, opts) {
     if (imageMime) {
         if (buffer.byteLength > IMAGE_INLINE_LIMIT) {
             return (`[image: ${imageMime}, ${kb} KB] - too large to return inline ` +
-                `(limit ${(IMAGE_INLINE_LIMIT / 1024 / 1024).toFixed(0)} MB). ` +
-                'Pass save_path to write it to disk.');
+                `(limit ${(IMAGE_INLINE_LIMIT / 1024 / 1024).toFixed(0)} MB).` +
+                saveHint(config, 'Pass save_path to write it to disk.'));
         }
         const result = mcpContent([
             {
@@ -406,7 +416,7 @@ export async function renderDownload(config, buffer, contentType, opts) {
     }
     // Text -> decoded text (capped)
     if (looksLikeText(contentType, opts.fileName)) {
-        const { body, truncated } = capText(buffer.toString('utf8'));
+        const { body, truncated } = capText(config, buffer.toString('utf8'));
         const shown = opts.wrap ? wrapCapped(body, truncated) : body;
         if (!truncated)
             return shown;
@@ -415,7 +425,9 @@ export async function renderDownload(config, buffer, contentType, opts) {
     // Anything else -> describe it.
     return (`[binary file: ${contentType}, ${kb} KB]\n\n` +
         'The bytes are not included - they would be unreadable here and would cost a great deal of context. ' +
-        'Pass save_path to write the file to disk, or ask the person to open it in Clokio.');
+        (transportOf(config) === 'stdio'
+            ? 'Pass save_path to write the file to disk, or ask the person to open it in Clokio.'
+            : 'Ask the person to open it in Clokio.'));
 }
 /**
  * Coerce whatever the attachments endpoint returned into a plain array of rows,

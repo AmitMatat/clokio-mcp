@@ -15,6 +15,7 @@ import {
   looksLikeText,
   requestRawBytes,
   seg,
+  transportOf,
 } from './client.js';
 import { mcpContent, McpContentResult } from './tools/helpers.js';
 import { wrapInline, wrapUntrusted } from './untrusted.js';
@@ -95,13 +96,23 @@ async function extractPdfText(
   }
 }
 
-function capText(text: string): { body: string; truncated: boolean } {
+/**
+ * A "Pass save_path ..." sentence, with its leading space, over stdio; empty
+ * in HTTP mode, where save_path does not exist (the remote connector has no
+ * local disk, and registerTool removed the parameter).
+ */
+function saveHint(config: ClokioConfig, sentence: string): string {
+  return transportOf(config) === 'stdio' ? ` ${sentence}` : '';
+}
+
+function capText(config: ClokioConfig, text: string): { body: string; truncated: boolean } {
   if (text.length <= TEXT_INLINE_LIMIT) return { body: text, truncated: false };
   return {
     body:
       text.slice(0, TEXT_INLINE_LIMIT) +
-      `\n\n[...truncated. ${(text.length - TEXT_INLINE_LIMIT).toLocaleString()} more characters not shown. ` +
-      'Pass save_path to write the whole file to disk.]',
+      `\n\n[...truncated. ${(text.length - TEXT_INLINE_LIMIT).toLocaleString()} more characters not shown.` +
+      saveHint(config, 'Pass save_path to write the whole file to disk.') +
+      ']',
     truncated: true,
   };
 }
@@ -461,7 +472,7 @@ export async function renderDownload(
   if (ext === 'pdf' || contentType.includes('application/pdf')) {
     try {
       const { text, pages } = await extractPdfText(buffer);
-      const { body, truncated } = capText(text);
+      const { body, truncated } = capText(config, text);
       return {
         kind: 'pdf',
         pages,
@@ -473,7 +484,8 @@ export async function renderDownload(
       return {
         kind: 'pdf',
         error: `Could not extract text from this PDF: ${(e as Error).message}. ` +
-          'It may be encrypted or image-only. Pass save_path to write the raw file to disk.',
+          'It may be encrypted or image-only.' +
+          saveHint(config, 'Pass save_path to write the raw file to disk.'),
         file_size: buffer.byteLength,
       };
     }
@@ -488,7 +500,7 @@ export async function renderDownload(
     } catch (e) {
       return {
         kind: 'zip',
-        error: `Could not list this ZIP: ${(e as Error).message}. Pass save_path to write it to disk.`,
+        error: `Could not list this ZIP: ${(e as Error).message}.` + saveHint(config, 'Pass save_path to write it to disk.'),
         file_size: buffer.byteLength,
       };
     }
@@ -500,8 +512,8 @@ export async function renderDownload(
     if (buffer.byteLength > IMAGE_INLINE_LIMIT) {
       return (
         `[image: ${imageMime}, ${kb} KB] - too large to return inline ` +
-        `(limit ${(IMAGE_INLINE_LIMIT / 1024 / 1024).toFixed(0)} MB). ` +
-        'Pass save_path to write it to disk.'
+        `(limit ${(IMAGE_INLINE_LIMIT / 1024 / 1024).toFixed(0)} MB).` +
+        saveHint(config, 'Pass save_path to write it to disk.')
       );
     }
     const result: McpContentResult = mcpContent([
@@ -516,7 +528,7 @@ export async function renderDownload(
 
   // Text -> decoded text (capped)
   if (looksLikeText(contentType, opts.fileName)) {
-    const { body, truncated } = capText(buffer.toString('utf8'));
+    const { body, truncated } = capText(config, buffer.toString('utf8'));
     const shown = opts.wrap ? wrapCapped(body, truncated) : body;
     if (!truncated) return shown;
     return `[truncated: showing the first ${TEXT_INLINE_LIMIT.toLocaleString()} characters of ${kb} KB]\n\n${shown}`;
@@ -526,7 +538,9 @@ export async function renderDownload(
   return (
     `[binary file: ${contentType}, ${kb} KB]\n\n` +
     'The bytes are not included - they would be unreadable here and would cost a great deal of context. ' +
-    'Pass save_path to write the file to disk, or ask the person to open it in Clokio.'
+    (transportOf(config) === 'stdio'
+      ? 'Pass save_path to write the file to disk, or ask the person to open it in Clokio.'
+      : 'Ask the person to open it in Clokio.')
   );
 }
 

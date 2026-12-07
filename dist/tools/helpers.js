@@ -9,6 +9,8 @@ function isMcpContentResult(value) {
         value.__mcpContent === true &&
         Array.isArray(value.content));
 }
+/** Appended (HTTP mode) to a tool whose optional local file parameter was removed. */
+export const REMOTE_NO_LOCAL_FILES_NOTE = 'Local file parameters are not available on the remote connector.';
 /**
  * Register one Clokio tool. The handler returns any JSON-serialisable value,
  * rendered as pretty JSON text. ClokioApiError becomes an isError tool result
@@ -31,6 +33,7 @@ export function registerTool(server, config, def) {
     // is dropped from the input schema (zod strips the unknown key from any
     // call that still sends it). Required wins when a tool has both.
     let schema = def.schema;
+    let description = def.description;
     if (transportOf(config) === 'http') {
         const present = PATH_PARAMS.filter((key) => Object.prototype.hasOwnProperty.call(def.schema, key));
         if (present.some((key) => !def.schema[key].isOptional()))
@@ -39,6 +42,9 @@ export function registerTool(server, config, def) {
             schema = { ...def.schema };
             for (const key of present)
                 delete schema[key];
+            // The description may still mention the removed parameter; say once,
+            // at the end, that it is not offered here.
+            description = `${def.description} ${REMOTE_NO_LOCAL_FILES_NOTE}`;
         }
     }
     const callback = async (args) => {
@@ -84,7 +90,7 @@ export function registerTool(server, config, def) {
         }
     };
     server.registerTool(def.name, {
-        description: def.description,
+        description,
         inputSchema: schema,
         annotations: {
             readOnlyHint: !def.mutates,

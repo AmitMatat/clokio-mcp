@@ -359,6 +359,71 @@ A replayed idempotent write (a reply, a task from a ticket, a new ticket) says i
 
 **Reports** (needs the Clokio backend with the ticket reports API): `clokio_ticket_report_overview`, `_agents`, `_satisfaction`, `_satisfaction_ratings` and `_workload` answer the four Tickets > Reports tabs with the web's numbers. They take `from` / `to` (YYYY-MM-DD, the organisation's time zone, default the last 30 days, at most 366), `inbox_id`, `label` (an id or `none`) and, except the overview, `team_id`; the ratings list also takes `page` and `low`. The acting employee needs `tickets.reports` (403 otherwise), restricted channels they are not granted are not counted, AI answer quality is not part of the API, and agent availability appears only when they may open the Daily Attendance board. At most 30 report calls a minute per key. Rating comments, ticket titles and contact names are wrapped as untrusted content.
 
+## Remote mode
+
+`node dist/index.js --http` runs the server as a hosted **Streamable HTTP**
+endpoint for Claude's remote connectors (Claude web and mobile). Clokio is the
+OAuth authorization server; this process is the protected resource. Nobody
+holds an API key: each request carries the user's OAuth access token, and the
+stdio mode above is unchanged.
+
+Environment:
+
+- `PORT`: listening port (default `8080`). `HOST` optionally binds one interface.
+- `CLOKIO_BASE_URL`: where the Clokio API is reached; in production the private
+  address, e.g. `http://clokio.railway.internal:8080`.
+- `MCP_INTERNAL_SECRET` (required): the shared secret sent as `X-Clokio-Mcp`.
+  Clokio refuses every bearer request without it, so a token alone is useless
+  against `app.clokio.io`.
+- `MCP_PUBLIC_URL`: this server's public address (default `https://mcp.clokio.io`).
+  The OAuth resource is exactly `<MCP_PUBLIC_URL>/mcp`; a trailing slash on the
+  variable is ignored. Clokio matches it exactly against its `mcp.resource_url`.
+- `CLOKIO_AUTH_SERVER`: the authorization server named in the metadata
+  (default `https://app.clokio.io`).
+- `MCP_TRUSTED_PROXIES` (optional): comma separated proxy IPs whose
+  `X-Forwarded-For` first hop is believed (see client IP below).
+
+`CLOKIO_API_KEY`, `CLOKIO_EMPLOYEE_KEY`, `CLOKIO_DEFAULT_ACTOR` and
+`CLOKIO_TOOLSETS` are not read in this mode.
+
+Routes:
+
+- `POST /mcp`: the MCP endpoint, stateless (no `Mcp-Session-Id`; a fresh server
+  per request). Answers in JSON, not SSE.
+- `GET /mcp`: `405` (no server-initiated stream in stateless mode).
+- `GET /.well-known/oauth-protected-resource` (also with a `/mcp` suffix): the
+  protected resource metadata, `{resource, authorization_servers, bearer_methods_supported}`.
+- `GET /health`: `200 {"ok":true,"version":"..."}`.
+
+How a request is served:
+
+- No bearer, or Clokio refuses the token (401 on `GET /api/mcp/session`, or on
+  any API call a tool makes): **HTTP 401** with
+  `WWW-Authenticate: Bearer resource_metadata="<MCP_PUBLIC_URL>/.well-known/oauth-protected-resource"`,
+  so Claude refreshes the token. It is never a tool error text.
+- The session answer is cached for 60 seconds under the SHA-256 of the token
+  (at most 1,000 entries), and dropped on any 401. Tokens are never logged or
+  stored, and request headers are never logged.
+- Employee level ("My work"): the person's task and document tools on
+  `/api/employee`, plus tickets, the CRM and My To-Do on `/api/v1` through the
+  connection's acting scopes. Organization level: the toolsets the
+  connection's scopes reach (`full` reaches all of them); `projects` and
+  `whoami` are always there.
+- **Local-file tools are absent.** Tools that need a local path (uploads, the
+  save-all download) are not registered, and optional `file_paths` /
+  `save_path` / `save_dir` parameters are removed; files come back inline
+  instead.
+- If Clokio's `min_mcp_version` is newer than this build, sessions are still
+  served and one warning line is logged.
+
+Client IP: the end user's IP is passed to Clokio as `X-Clokio-Mcp-Client-Ip`
+(believed there only with the internal secret). Behind Railway and Cloudflare
+it is `CF-Connecting-IP` if present, else `X-Real-IP`, else the first
+`X-Forwarded-For` hop when the immediate peer is in `MCP_TRUSTED_PROXIES`, else
+the socket address. A value that is not an IP address is skipped. These
+headers are only trustworthy when the service is reachable through the proxy
+alone.
+
 ## Security
 
 - The server contains **no secrets**. Your API key lives only in your local

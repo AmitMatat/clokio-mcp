@@ -89,6 +89,19 @@ export interface ClokioConfig {
    * to that code instead. An explicit code on a tool call always wins.
    */
   defaultActor?: string;
+  /**
+   * HTTP mode only: called whenever Clokio answers 401, before the error is
+   * thrown. A 401 means the user's access token is no longer good, which the
+   * connector must answer as HTTP 401 (so the client refreshes) rather than
+   * as a tool error text; a handler that catches the error cannot hide it,
+   * because this fires first.
+   */
+  onUnauthorized?: () => void;
+}
+
+/** Report a 401 to the config's onUnauthorized hook (HTTP mode). */
+function noteStatus(config: ClokioConfig, status: number): void {
+  if (status === 401) config.onUnauthorized?.();
 }
 
 export function loadConfig(): ClokioConfig {
@@ -252,6 +265,9 @@ export async function requestRawBytes(
   applyQuery(url, query);
 
   let res: Response;
+  // A 401 from the storage origin (no credential is sent there) says nothing
+  // about the user's token; only Clokio's own 401 does.
+  let fromStorage = false;
   try {
     // `manual`, not 'error' and not 'follow' - see the long note in requestRaw.
     res = await fetch(url, {
@@ -272,6 +288,7 @@ export async function requestRawBytes(
         );
       }
       // NO headers: the key must not cross to the storage origin.
+      fromStorage = true;
       res = await fetch(target, { redirect: 'error' });
     }
   } catch (e) {
@@ -280,6 +297,7 @@ export async function requestRawBytes(
   }
 
   if (!res.ok) {
+    if (!fromStorage) noteStatus(config, res.status);
     const text = await res.text();
     let message = `Clokio API returned HTTP ${res.status}`;
     try {
@@ -330,6 +348,9 @@ export async function requestRaw(
   const url = buildUrl(config, path);
 
   let res: Response;
+  // A 401 from the storage origin (no credential is sent there) says nothing
+  // about the user's token; only Clokio's own 401 does.
+  let fromStorage = false;
   try {
     // `manual`, not 'error' and not 'follow'.
     //
@@ -375,6 +396,7 @@ export async function requestRaw(
       }
 
       // NO headers: the key must not cross to the storage origin.
+      fromStorage = true;
       res = await fetch(target, { redirect: 'error' });
     }
   } catch (e) {
@@ -383,6 +405,7 @@ export async function requestRaw(
   }
 
   if (!res.ok) {
+    if (!fromStorage) noteStatus(config, res.status);
     const text = await res.text();
     let message = `Clokio API returned HTTP ${res.status}`;
     try {
@@ -480,7 +503,7 @@ export async function requestUpload<T = unknown>(
     throw new ClokioApiError(0, `Network error reaching Clokio: ${(e as Error).message}`);
   }
 
-  return parseEnvelope<T>(res);
+  return parseEnvelope<T>(config, res);
 }
 
 /** A Clokio API error, carrying the HTTP status and the server's message. */
@@ -572,7 +595,7 @@ export async function request<T = unknown>(
 
   if (res.ok && onHeaders) onHeaders(res.headers);
 
-  return parseEnvelope<T>(res);
+  return parseEnvelope<T>(config, res);
 }
 
 function applyQuery(url: URL, query: RequestOptions['query']): void {
@@ -587,7 +610,8 @@ function applyQuery(url: URL, query: RequestOptions['query']): void {
   }
 }
 
-async function parseEnvelope<T>(res: Response): Promise<T> {
+async function parseEnvelope<T>(config: ClokioConfig, res: Response): Promise<T> {
+  noteStatus(config, res.status);
   const text = await res.text();
   let parsed: unknown = undefined;
   if (text) {

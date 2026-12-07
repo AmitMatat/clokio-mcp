@@ -14,7 +14,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { authHeaders, request, requestUpload, PATH_PARAMS } from '../dist/client.js';
-import { saveBuffer } from '../dist/attachments.js';
+import { saveBuffer, renderDownload } from '../dist/attachments.js';
 import { registerTaskTools } from '../dist/tools/tasks.js';
 import { registerProjectTools } from '../dist/tools/projects.js';
 import { registerEmployeeTools } from '../dist/tools/employees.js';
@@ -98,7 +98,22 @@ for (const [name, t] of http.tools) {
   for (const p of PATH_PARAMS) if (props.includes(p) || required.includes(p)) leaks.push(`${name}.${p}`);
 }
 check('http: no registered tool exposes any path param', leaks, []);
-check('http: still registers most tools', http.tools.size >= stdio.tools.size - 12 && http.tools.size < stdio.tools.size, true);
+// Exactly these six disappear in HTTP mode (each has a REQUIRED path param);
+// every other tool is still registered.
+check('http: the tools absent compared with stdio, exactly',
+  [...stdio.tools.keys()].filter((n) => !http.tools.has(n)).sort(),
+  ['clokio_download_task_attachments', 'clokio_upload_crm_file', 'clokio_upload_doc_attachment',
+   'clokio_upload_task_attachment', 'clokio_upload_task_media', 'clokio_upload_ticket_attachment']);
+check('http: no tool that stdio lacks', [...http.tools.keys()].filter((n) => !stdio.tools.has(n)), []);
+
+// Task 9 (ruling 4): a tool whose optional path param was stripped says so in
+// its description; a tool that never had one does not, and stdio never does.
+const REMOTE_NOTE = 'Local file parameters are not available on the remote connector.';
+for (const name of ['clokio_add_task_comment', 'clokio_download_task_attachment', 'clokio_reply_ticket']) {
+  check(`http: ${name} description ends with the remote note`, (http.tools.get(name)?.description ?? '').endsWith(` ${REMOTE_NOTE}`), true);
+  check(`stdio: ${name} description has no remote note`, (stdio.tools.get(name)?.description ?? '').includes(REMOTE_NOTE), false);
+}
+check('http: a tool without path params has no remote note', (http.tools.get('clokio_get_task')?.description ?? '').includes(REMOTE_NOTE), false);
 
 const empHttp = await listTools({ ...httpCfg, mode: 'employee' }, true);
 check('http employee: clokio_upload_task_attachment not registered', empHttp.tools.has('clokio_upload_task_attachment'), false);
@@ -177,6 +192,25 @@ check('request: no X-API-Key', h['x-api-key'], undefined);
 check('request: no X-Employee-Key', h['x-employee-key'], undefined);
 check('request: other extra header kept', h['idempotency-key'], 'k1');
 srv.close();
+
+// --- Task 9 (ruling 4): download wording follows the transport ---------------
+// Over HTTP there is no save_path, so no message may tell the model to pass it.
+const asText = (v) => (typeof v === 'string' ? v : JSON.stringify(v));
+const downloads = [
+  ['binary', Buffer.alloc(16, 1), 'application/octet-stream', 'x.bin'],
+  ['long text', Buffer.from('a'.repeat(100_001)), 'text/plain', 'x.txt'],
+  ['broken zip', Buffer.from('not a zip'), 'application/zip', 'x.zip'],
+  ['broken pdf', Buffer.from('not a pdf'), 'application/pdf', 'x.pdf'],
+  ['large image', Buffer.alloc(4 * 1024 * 1024 + 1), 'image/png', 'x.png'],
+];
+for (const [label, buf, type, fileName] of downloads) {
+  const viaHttp = asText(await renderDownload(httpCfg, buf, type, { fileName }));
+  const viaStdio = asText(await renderDownload(stdioCfg, buf, type, { fileName }));
+  check(`renderDownload ${label}: http never says save_path`, viaHttp.includes('save_path'), false);
+  check(`renderDownload ${label}: stdio still offers save_path`, viaStdio.includes('Pass save_path'), true);
+}
+check('renderDownload binary over http still points at Clokio',
+  asText(await renderDownload(httpCfg, Buffer.alloc(16, 1), 'application/octet-stream', { fileName: 'x.bin' })).includes('open it in Clokio'), true);
 
 console.log(fails === 0 ? '\nALL PASS' : `\n${fails} FAILED`);
 process.exit(fails ? 1 : 0);

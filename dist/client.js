@@ -29,6 +29,11 @@ export function assertLocalFiles(config) {
         throw new Error(LOCAL_FILES_UNAVAILABLE);
     }
 }
+/** Report a 401 to the config's onUnauthorized hook (HTTP mode). */
+function noteStatus(config, status) {
+    if (status === 401)
+        config.onUnauthorized?.();
+}
 export function loadConfig() {
     const adminKey = process.env.CLOKIO_API_KEY?.trim();
     const employeeKey = process.env.CLOKIO_EMPLOYEE_KEY?.trim();
@@ -169,6 +174,9 @@ export async function requestRawBytes(config, path, query) {
     const url = buildUrl(config, path);
     applyQuery(url, query);
     let res;
+    // A 401 from the storage origin (no credential is sent there) says nothing
+    // about the user's token; only Clokio's own 401 does.
+    let fromStorage = false;
     try {
         // `manual`, not 'error' and not 'follow' - see the long note in requestRaw.
         res = await fetch(url, {
@@ -185,6 +193,7 @@ export async function requestRawBytes(config, path, query) {
                 throw new ClokioApiError(0, `Refusing to follow a download redirect to a ${target.protocol} URL.`);
             }
             // NO headers: the key must not cross to the storage origin.
+            fromStorage = true;
             res = await fetch(target, { redirect: 'error' });
         }
     }
@@ -194,6 +203,8 @@ export async function requestRawBytes(config, path, query) {
         throw new ClokioApiError(0, `Network error reaching Clokio: ${e.message}`);
     }
     if (!res.ok) {
+        if (!fromStorage)
+            noteStatus(config, res.status);
         const text = await res.text();
         let message = `Clokio API returned HTTP ${res.status}`;
         try {
@@ -236,6 +247,9 @@ export async function requestRaw(config, path, fileName) {
     const auth = authHeaders(config);
     const url = buildUrl(config, path);
     let res;
+    // A 401 from the storage origin (no credential is sent there) says nothing
+    // about the user's token; only Clokio's own 401 does.
+    let fromStorage = false;
     try {
         // `manual`, not 'error' and not 'follow'.
         //
@@ -275,6 +289,7 @@ export async function requestRaw(config, path, fileName) {
                 throw new ClokioApiError(0, `Refusing to follow a download redirect to a ${target.protocol} URL.`);
             }
             // NO headers: the key must not cross to the storage origin.
+            fromStorage = true;
             res = await fetch(target, { redirect: 'error' });
         }
     }
@@ -284,6 +299,8 @@ export async function requestRaw(config, path, fileName) {
         throw new ClokioApiError(0, `Network error reaching Clokio: ${e.message}`);
     }
     if (!res.ok) {
+        if (!fromStorage)
+            noteStatus(config, res.status);
         const text = await res.text();
         let message = `Clokio API returned HTTP ${res.status}`;
         try {
@@ -366,7 +383,7 @@ export async function requestUpload(config, path, filePath, fields = {}) {
     catch (e) {
         throw new ClokioApiError(0, `Network error reaching Clokio: ${e.message}`);
     }
-    return parseEnvelope(res);
+    return parseEnvelope(config, res);
 }
 /** A Clokio API error, carrying the HTTP status and the server's message. */
 export class ClokioApiError extends Error {
@@ -425,7 +442,7 @@ export async function request(config, path, options = {}) {
     }
     if (res.ok && onHeaders)
         onHeaders(res.headers);
-    return parseEnvelope(res);
+    return parseEnvelope(config, res);
 }
 function applyQuery(url, query) {
     if (!query)
@@ -442,7 +459,8 @@ function applyQuery(url, query) {
         }
     }
 }
-async function parseEnvelope(res) {
+async function parseEnvelope(config, res) {
+    noteStatus(config, res.status);
     const text = await res.text();
     let parsed = undefined;
     if (text) {

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.47.0
+
+Remote mode for Claude's connectors (Claude web and mobile). **Backend dependency:** the Clokio backend
+with OAuth for MCP and `GET /api/mcp/session` (branch `feature/remote-mcp`); stdio users are not affected.
+
+- `node dist/index.js --http`: a stateless Streamable HTTP server (`POST /mcp`, `GET /mcp` 405,
+  `/.well-known/oauth-protected-resource`, `/health`). Each request carries the user's OAuth bearer token;
+  the session check is cached for 60 s under the token's SHA-256. Env: `PORT`, `CLOKIO_BASE_URL`,
+  `MCP_INTERNAL_SECRET`, `MCP_PUBLIC_URL`, `CLOKIO_AUTH_SERVER`, optional `MCP_TRUSTED_PROXIES`.
+  See "Remote mode" in the README.
+- A 401 from Clokio, on the session check or during a tool call, is answered as HTTP 401 with
+  `WWW-Authenticate: Bearer resource_metadata=...`, never as a tool error.
+- Employee level: task and document tools on `/api/employee` plus tickets, CRM and to-dos on `/api/v1`.
+  Organization level: the toolsets the connection's scopes reach.
+- In HTTP mode, tools whose optional local file parameter is removed say so in their description, and
+  download messages no longer suggest `save_path`.
+- The toolset selection moved from `index.ts` to `toolsets.ts`; stdio behaves as before.
+- Tests: `test/http-server.mjs`; `test/http-local-files.mjs` now pins the exact six tools absent over HTTP.
+
 ## 0.46.1
 
 Timers in employee mode (an employee's request, 2026-12-08). **Backend dependency:** the Clokio
