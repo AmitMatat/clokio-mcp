@@ -3,7 +3,7 @@
 // time is always the key's acting person's. Shape errors the server would
 // 422 (end AND duration, start without date) are refused locally, with no
 // HTTP call. Also pins the descriptions' promises: acting person,
-// how the scope is granted, overlap refused, 12 hours at most.
+// how the scope is granted, overlap refused, 16 hours at most.
 //
 // Run by hand:  npm run build && node test/time-tools.mjs
 import { createServer } from 'node:http';
@@ -45,8 +45,8 @@ const calls = [
   ['clokio_log_time', { task_id: 731, date: '2026-10-16', start: '09:00', end: '10:00', duration_minutes: 60 }],
   ['clokio_log_time', { task_id: 731, start: '09:00', end: '10:00' }],
   ['clokio_log_time', { task_id: 731, date: '2026-10-16' }],
-  // Over the 12-hour cap: the schema refuses it.
-  ['clokio_log_time', { task_id: 731, duration_minutes: 721 }],
+  // Over the 16-hour cap: the schema refuses it.
+  ['clokio_log_time', { task_id: 731, duration_minutes: 961 }],
   // An employee is not an argument at all: unknown keys are stripped, never sent.
   ['clokio_start_timer', { task_id: 731, employee_code: '00080' }],
   // Task #5775: no task (ids 110-113).
@@ -91,7 +91,7 @@ check('the five good calls succeed', [100, 101, 102, 103, 104].map(errored), [fa
 check('end AND duration is refused', errored(105), true);
 check('start without date is refused', errored(106), true);
 check('neither end nor duration is refused', errored(107), true);
-check('721 minutes is refused', errored(108), true);
+check('961 minutes is refused', errored(108), true);
 check('an employee_code argument never fails the call', errored(109), false);
 check('the no-task calls succeed', [110, 111, 112, 113].map(errored), [false, false, false, false]);
 
@@ -118,7 +118,7 @@ for (const name of ['clokio_log_time', 'clokio_start_timer', 'clokio_stop_timer'
 const logDesc = tools.clokio_log_time?.description ?? '';
 check('log_time names the scope and how it is granted', /time_entries:write/.test(logDesc) && /Full access includes it/.test(logDesc), true);
 check('log_time says overlap is refused', /overlapping .* refused/.test(logDesc), true);
-check('log_time says 12 hours at most', /12 hours/.test(logDesc), true);
+check('log_time says 16 hours at most', /16 hours/.test(logDesc), true);
 check('log_time says a task is optional and how a project works', /task_id, project_id, both, or neither/.test(logDesc) && /client's projects/.test(logDesc), true);
 check('start_timer takes a project too', Boolean(tools.clokio_start_timer?.inputSchema?.properties?.project_id), true);
 check('the writes are marked mutating', ['clokio_log_time', 'clokio_start_timer', 'clokio_stop_timer'].map((n) => tools[n]?.annotations?.readOnlyHint), [false, false, false]);

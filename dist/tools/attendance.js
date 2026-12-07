@@ -442,7 +442,7 @@ export function registerAttendanceTools(server, config) {
             'Times are local to that person (their location timezone, else UTC). Give EITHER date + start + end ' +
             '(an end at or before start runs past midnight), OR date + start + duration_minutes, OR duration_minutes alone ' +
             '(the entry then ENDS NOW and started that many minutes ago; date must be today or omitted). ' +
-            'At most 12 hours (720 minutes) per entry; nothing may start or end more than 10 minutes in the future; ' +
+            'At most 16 hours (960 minutes) per entry; nothing may start or end more than 10 minutes in the future; ' +
             'an entry overlapping another time entry of the same person (their running timers and an overnight entry from the day before included) is refused; when the organisation runs several timers at once, an overlap is refused only with another entry on the SAME task. ' +
             'A duration counts real minutes across a DST change. ' + targetRule + ' ' +
             "The project's billable flag is inherited (no project: not billable) and the description defaults to the task title (empty without a task). " +
@@ -456,7 +456,7 @@ export function registerAttendanceTools(server, config) {
             start: z.string().regex(/^\d{2}:\d{2}$/, 'start must be HH:MM').optional().describe('HH:MM, local time'),
             end: z.string().regex(/^\d{2}:\d{2}$/, 'end must be HH:MM').optional()
                 .describe('HH:MM, local time. Give end OR duration_minutes, not both'),
-            duration_minutes: z.number().int().min(1).max(720).optional(),
+            duration_minutes: z.number().int().min(1).max(960).optional(),
             description: z.string().max(255).optional(),
         },
         mutates: true,
@@ -558,7 +558,7 @@ export function registerAttendanceTools(server, config) {
         name: 'clokio_stop_all_timers',
         description: "Stop EVERY running timer of the API key's ACTING person (never anyone else's), oldest first, and return them in entries " +
             '(an empty list when none ran: never refused for having none). Needs time_entries:write (Full access, or listed on the key). ' +
-            'The answer also has an entry_lines array, parallel to entries (one-line summaries). Needs a Clokio server with several-timers support (0.45.0 backend); an older server answers 404.',
+            'The answer also has an entry_lines array, parallel to entries (one-line summaries). Needs a backend with POST /api/v1/timer/stop-all; an older server answers 404.',
         schema: {},
         mutates: true,
         handler: async (_args, cfg) => {
@@ -601,7 +601,7 @@ export function registerAttendanceTools(server, config) {
             date: calendarDate('date').optional(),
             start: z.string().regex(/^\d{2}:\d{2}$/, 'start must be HH:MM').optional().describe('HH:MM, local time'),
             end: z.string().regex(/^\d{2}:\d{2}$/, 'end must be HH:MM').optional().describe('HH:MM, local time. Not with duration_minutes'),
-            duration_minutes: z.number().int().min(1).max(720).optional(),
+            duration_minutes: z.number().int().min(1).max(960).optional(),
             description: z.string().max(255).nullable().optional(),
         },
         mutates: true,

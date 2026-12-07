@@ -196,11 +196,11 @@ answer 404).
 employee and the server refuses one.
 
 - **Scopes:** `time_entries:write` for the three writes, `time_entries:read`
-  for the running timer. `time_entries:write` is part of Full access;
+  for the running timers (one or several). `time_entries:write` is part of Full access;
   a key with chosen permissions must tick it.
 - `clokio_log_time` takes `task_id` and EITHER `date` + `start` + `end`,
   `date` + `start` + `duration_minutes`, or `duration_minutes` alone (the
-  entry then ends now). Times are local to that person. At most 12 hours per
+  entry then ends now). Times are local to that person. At most 16 hours per
   entry; nothing may start or end more than 10 minutes in the future; an
   overlap with another time entry of the same person (their running timer and
   an overnight entry from the day before included) is refused.
