@@ -22,6 +22,17 @@
 // - B3 cache.delete removed from the mid-tool 401 branch: "dropped the cache"
 //   sees 1 session call instead of 2.
 // - B4 WWW-Authenticate removed from the 401: every 401 check sees null.
+// Fix round 1 (also on dist/http.js):
+// - B5 the misses.hit() check removed: the 61st miss is 401, not 429, and
+//   makes a 61st session call.
+// - B6 clientIpOf takes CF-Connecting-IP before X-Real-IP: the forged-CF
+//   checks see 198.51.100.66.
+// - B7 the body read before the bearer check: "no bearer + big body" sees 413.
+// - B8 the invalid_token header dropped for a presented token: the expired and
+//   mid-tool checks see the bare resource_metadata header.
+// - B9 the refusal log's once-a-minute guard removed: the log check sees 2.
+// - B10 req.destroy() instead of discardRest() on 413: fetch fails with
+//   ECONNRESET instead of receiving the 413.
 //
 // Needs a build first (spawns dist/index.js). Run: node test/http-server.mjs
 import { createServer } from 'node:http';
@@ -30,7 +41,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checker } from './support/harness.mjs';
-import { clientIpOf, loadHttpEnv, resourceUrl, compareVersions } from '../dist/http.js';
+import { clientIpOf, loadHttpEnv, resourceUrl, compareVersions, MissLimiter } from '../dist/http.js';
 
 const { check, has, done } = checker();
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -47,7 +58,8 @@ const SECRET = `sec${rnd()}`;
 const PUBLIC = 'https://mcp.example.test';
 const AUTH_SERVER = 'https://app.example.test';
 const META_URL = `${PUBLIC}/.well-known/oauth-protected-resource`;
-const WANT_WWW = `Bearer resource_metadata="${META_URL}"`;
+const WANT_WWW = `Bearer resource_metadata="${META_URL}"`; // no token presented
+const WANT_WWW_INVALID = `Bearer error="invalid_token", resource_metadata="${META_URL}"`; // a token Clokio refused
 
 // ---- fake Clokio -----------------------------------------------------------
 const sessionHits = [];
@@ -105,7 +117,7 @@ const fakeBase = `http://127.0.0.1:${fake.address().port}`;
 let out = '';
 let err = '';
 const env = { ...process.env };
-for (const k of ['CLOKIO_API_KEY', 'CLOKIO_EMPLOYEE_KEY', 'CLOKIO_DEFAULT_ACTOR', 'CLOKIO_TOOLSETS', 'MCP_TRUSTED_PROXIES']) delete env[k];
+for (const k of ['CLOKIO_API_KEY', 'CLOKIO_EMPLOYEE_KEY', 'CLOKIO_DEFAULT_ACTOR', 'CLOKIO_TOOLSETS']) delete env[k];
 Object.assign(env, {
   PORT: '0',
   CLOKIO_BASE_URL: fakeBase,
@@ -128,14 +140,14 @@ try {
   const mcp = `http://127.0.0.1:${port}`;
 
   let rpcId = 1;
-  const post = async (token, method, params = {}, headers = {}) => {
-    const res = await fetch(`${mcp}/mcp`, {
+  const post = async (token, method, params = {}, headers = {}, path = '/mcp') => {
+    const res = await fetch(`${mcp}${path}`, {
       method: 'POST',
       headers: {
         Accept: 'application/json, text/event-stream',
         'Content-Type': 'application/json',
         'MCP-Protocol-Version': '2025-03-26',
-        'CF-Connecting-IP': '203.0.113.9',
+        'X-Real-IP': '203.0.113.9',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
@@ -162,15 +174,40 @@ try {
 
   // -- no bearer --------------------------------------------------------------
   const none = await post(null, 'tools/list');
-  check('no bearer: 401 + resource_metadata', [none.status, none.www], [401, WANT_WWW]);
+  check('no bearer: 401 + resource_metadata, no error code', [none.status, none.www], [401, WANT_WWW]);
+  check('no bearer: body does not say invalid_token', [none.json?.error, none.text.includes('invalid_token')], ['unauthorized', false]);
   check('no bearer: no session call', sessionHits.length, 0);
+  const slash = await post(null, 'tools/list', {}, {}, '/mcp/');
+  check('/mcp/ behaves like /mcp', [slash.status, slash.www], [401, WANT_WWW]);
+  check('GET /mcp/ is 405 like /mcp', (await fetch(`${mcp}/mcp/`)).status, 405);
+
+  // -- body limits ----------------------------------------------------------------
+  const big = 'x'.repeat(5 * 1024 * 1024);
+  const bigNoToken = await fetch(`${mcp}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: big });
+  check('no bearer + big body: 401 (bearer checked before the body)', bigNoToken.status, 401);
+  const declared = await fetch(`${mcp}/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${T.employee}`, 'Content-Type': 'application/json' }, body: big });
+  check('declared Content-Length over the cap: 413', declared.status, 413);
+  const chunked = await fetch(`${mcp}/mcp`, {
+    method: 'POST',
+    duplex: 'half',
+    headers: { Authorization: `Bearer ${T.employee}`, 'Content-Type': 'application/json' },
+    body: new ReadableStream({
+      start(c) {
+        for (let i = 0; i < 6; i++) c.enqueue(new TextEncoder().encode('x'.repeat(1024 * 1024)));
+        c.close();
+      },
+    }),
+  });
+  check('streamed body over the cap: 413 received (not a reset)', chunked.status, 413);
+  check('body limits: no session call made', sessionHits.length, 0);
 
   // -- expired token (session 401) ---------------------------------------------
   const exp1 = await post(T.expired, 'tools/list');
-  check('expired: HTTP 401 + resource_metadata', [exp1.status, exp1.www], [401, WANT_WWW]);
+  check('expired: HTTP 401 + invalid_token + resource_metadata', [exp1.status, exp1.www, exp1.json?.error], [401, WANT_WWW_INVALID, 'invalid_token']);
   check('expired: no JSON-RPC result', exp1.json?.result ?? null, null);
   await post(T.expired, 'tools/list');
   check('expired: not cached, asked again', sessionsFor(T.expired), 2);
+  check('session 401: one log line, rate-limited', (err.match(/refused a bearer at the session check \(HTTP 401\)/g) ?? []).length, 1);
 
   // -- employee level ------------------------------------------------------------
   const emp = await toolNames(T.employee);
@@ -198,11 +235,30 @@ try {
 
   // -- client IP sources ----------------------------------------------------------
   apiHits.length = 0;
-  await post(T.employee, 'tools/call', { name: 'clokio_get_task', arguments: { id: 7 } }, { 'CF-Connecting-IP': '', 'X-Real-IP': '198.51.100.4' });
-  check('X-Real-IP used without CF-Connecting-IP', apiHits[0]?.ip, '198.51.100.4');
+  await post(T.employee, 'tools/call', { name: 'clokio_get_task', arguments: { id: 7 } }, { 'X-Real-IP': '', 'CF-Connecting-IP': '198.51.100.66', 'X-Forwarded-For': '192.0.2.77, 10.0.0.1' });
+  check('forged CF-Connecting-IP / X-Forwarded-For not forwarded: socket address', apiHits[0]?.ip, '127.0.0.1');
   apiHits.length = 0;
-  await post(T.employee, 'tools/call', { name: 'clokio_get_task', arguments: { id: 7 } }, { 'CF-Connecting-IP': '', 'X-Forwarded-For': '192.0.2.77, 10.0.0.1' });
-  check('X-Forwarded-For ignored from an untrusted peer: socket address', apiHits[0]?.ip, '127.0.0.1');
+  await post(T.employee, 'tools/call', { name: 'clokio_get_task', arguments: { id: 7 } }, { 'X-Real-IP': '198.51.100.4', 'CF-Connecting-IP': '198.51.100.66', 'X-Forwarded-For': '192.0.2.77' });
+  check('X-Real-IP forwarded, CF / XFF ignored', apiHits[0]?.ip, '198.51.100.4');
+
+  // -- session-miss limiter (60 per minute per client IP) ------------------------
+  // An expired token misses the cache on every request, so each one is a miss.
+  const before = sessionsFor(T.expired);
+  const flood = { 'X-Real-IP': '198.51.100.200' };
+  const statuses = [];
+  for (let i = 0; i < 60; i++) statuses.push((await post(T.expired, 'tools/list', {}, flood)).status);
+  check('60 misses from one IP: all asked Clokio (401)', [statuses.every((x) => x === 401), sessionsFor(T.expired) - before], [true, 60]);
+  const r61 = await fetch(`${mcp}/mcp`, {
+    method: 'POST',
+    headers: { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json', Authorization: `Bearer ${T.expired}`, ...flood },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  check('61st miss: 429 with Retry-After', [r61.status, Number(r61.headers.get('retry-after')) > 0], [429, true]);
+  check('61st miss: no session call', sessionsFor(T.expired) - before, 60);
+  const other = await post(T.expired, 'tools/list', {}, { 'X-Real-IP': '198.51.100.201' });
+  check('a different IP is unaffected', [other.status, sessionsFor(T.expired) - before], [401, 61]);
+  const cached = await post(T.employee, 'tools/list', {}, flood);
+  check('a cache hit from the limited IP still works', cached.status, 200);
 
   // -- organization level ------------------------------------------------------------
   const org = await toolNames(T.org);
@@ -225,10 +281,10 @@ try {
 
   // -- 401 in the middle of a tool call ------------------------------------------------
   const mid = await post(T.mid, 'tools/call', { name: 'clokio_get_task', arguments: { id: 7 } });
-  check('mid-tool 401: HTTP 401 + resource_metadata', [mid.status, mid.www], [401, WANT_WWW]);
+  check('mid-tool 401: HTTP 401 + invalid_token + resource_metadata', [mid.status, mid.www], [401, WANT_WWW_INVALID]);
   check('mid-tool 401: no tool-level error text', /Clokio API error/.test(mid.text), false);
   const midTicket = await post(T.mid, 'tools/call', { name: 'clokio_list_tickets', arguments: {} });
-  check('mid-tool 401 on /api/v1 too', [midTicket.status, midTicket.www], [401, WANT_WWW]);
+  check('mid-tool 401 on /api/v1 too', [midTicket.status, midTicket.www], [401, WANT_WWW_INVALID]);
   check('mid-tool 401 dropped the cache: session asked again each time', sessionsFor(T.mid), 2);
 
   // -- no token anywhere in the output -----------------------------------------------------
@@ -242,12 +298,14 @@ try {
 
 // ---- unit: client IP and env --------------------------------------------------
 const req = (headers, remoteAddress) => ({ headers, socket: { remoteAddress } });
-const proxies = new Set(['10.0.0.2']);
-check('ip: CF-Connecting-IP first', clientIpOf(req({ 'cf-connecting-ip': '203.0.113.1', 'x-real-ip': '198.51.100.1' }, '10.0.0.2'), proxies), '203.0.113.1');
-check('ip: X-Real-IP next', clientIpOf(req({ 'x-real-ip': '198.51.100.1', 'x-forwarded-for': '192.0.2.1' }, '10.0.0.2'), proxies), '198.51.100.1');
-check('ip: XFF first hop from a trusted proxy', clientIpOf(req({ 'x-forwarded-for': '192.0.2.1, 10.0.0.9' }, '::ffff:10.0.0.2'), proxies), '192.0.2.1');
-check('ip: XFF ignored from an untrusted peer', clientIpOf(req({ 'x-forwarded-for': '192.0.2.1' }, '10.0.0.3'), proxies), '10.0.0.3');
-check('ip: a header that is not an IP is skipped', clientIpOf(req({ 'cf-connecting-ip': 'evil, 1.2.3.4' }, '10.0.0.3'), proxies), '10.0.0.3');
+check('ip: X-Real-IP first', clientIpOf(req({ 'x-real-ip': '198.51.100.1', 'cf-connecting-ip': '203.0.113.1', 'x-forwarded-for': '192.0.2.1' }, '10.0.0.2')), '198.51.100.1');
+check('ip: CF-Connecting-IP never believed', clientIpOf(req({ 'cf-connecting-ip': '203.0.113.1' }, '10.0.0.2')), '10.0.0.2');
+check('ip: X-Forwarded-For never believed', clientIpOf(req({ 'x-forwarded-for': '192.0.2.1' }, '::ffff:10.0.0.2')), '10.0.0.2');
+check('ip: an X-Real-IP that is not an IP is skipped', clientIpOf(req({ 'x-real-ip': 'evil, 1.2.3.4' }, '10.0.0.3')), '10.0.0.3');
+const lim = new MissLimiter(2, 60_000, 3);
+check('limiter: 2 allowed, 3rd waits, new window resets', [lim.hit('a', 0), lim.hit('a', 1), lim.hit('a', 2) > 0, lim.hit('a', 60_000)], [0, 0, true, 0]);
+for (const ip of ['b', 'c', 'd', 'e']) lim.hit(ip, 10);
+check('limiter: capped, oldest evicted first', lim.size, 3);
 let envErr = null;
 try { loadHttpEnv({ MCP_INTERNAL_SECRET: '' }); } catch (e) { envErr = e.message; }
 check('env: no secret refuses to start', /MCP_INTERNAL_SECRET/.test(envErr ?? ''), true);

@@ -57,7 +57,6 @@ export function loadHttpEnv(env = process.env) {
         internalSecret,
         publicUrl: absoluteUrl('MCP_PUBLIC_URL', env.MCP_PUBLIC_URL?.trim() || 'https://mcp.clokio.io'),
         authServer: absoluteUrl('CLOKIO_AUTH_SERVER', env.CLOKIO_AUTH_SERVER?.trim() || 'https://app.clokio.io'),
-        trustedProxies: new Set((env.MCP_TRUSTED_PROXIES ?? '').split(',').map((s) => s.trim()).filter((s) => isIP(s))),
     };
 }
 /** The resource this server protects: exactly <MCP_PUBLIC_URL>/mcp (Clokio matches it exactly). */
@@ -169,6 +168,61 @@ function warnIfOutdated(session) {
     warnedMinVersions.add(min);
     process.stderr.write(`clokio-mcp ${VERSION}: Clokio asks for min_mcp_version ${min}; sessions are still served. Deploy a newer clokio-mcp.\n`);
 }
+const REFUSAL_LOG_INTERVAL_MS = 60_000;
+let lastRefusalLog = 0;
+/**
+ * One line, at most once a minute, when Clokio refuses a bearer at the session
+ * check. Status only, never the token: a wrong MCP_INTERNAL_SECRET makes every
+ * session check 401, and this line is how that is noticed.
+ */
+function logSessionRefused() {
+    const now = Date.now();
+    if (now - lastRefusalLog < REFUSAL_LOG_INTERVAL_MS)
+        return;
+    lastRefusalLog = now;
+    process.stderr.write('clokio-mcp: Clokio refused a bearer at the session check (HTTP 401). ' +
+        'If every request is refused, check MCP_INTERNAL_SECRET.\n');
+}
+const MISSES_PER_MINUTE = 60;
+const MISS_WINDOW_MS = 60_000;
+const MISS_LIMITER_MAX = 10_000;
+/**
+ * Session-cache misses per client IP (X-Real-IP, see clientIpOf): 60 a
+ * minute, in fixed one-minute windows. Over the limit the request is 429 and
+ * Clokio is not asked. At most MISS_LIMITER_MAX IPs are tracked; the oldest
+ * window is evicted first, so the map cannot grow without bound.
+ */
+export class MissLimiter {
+    limit;
+    windowMs;
+    max;
+    windows = new Map();
+    constructor(limit = MISSES_PER_MINUTE, windowMs = MISS_WINDOW_MS, max = MISS_LIMITER_MAX) {
+        this.limit = limit;
+        this.windowMs = windowMs;
+        this.max = max;
+    }
+    /** 0 when the miss is allowed (and counted), else the seconds to wait. */
+    hit(ip, now = Date.now()) {
+        let w = this.windows.get(ip);
+        if (!w || now - w.start >= this.windowMs) {
+            this.windows.delete(ip);
+            while (this.windows.size >= this.max) {
+                const oldest = this.windows.keys().next().value;
+                this.windows.delete(oldest);
+            }
+            w = { start: now, count: 0 };
+            this.windows.set(ip, w);
+        }
+        if (w.count >= this.limit)
+            return Math.max(1, Math.ceil((w.start + this.windowMs - now) / 1000));
+        w.count++;
+        return 0;
+    }
+    get size() {
+        return this.windows.size;
+    }
+}
 // ---------------------------------------------------------------------------
 // Request helpers
 // ---------------------------------------------------------------------------
@@ -182,41 +236,78 @@ function validIp(value) {
 }
 /**
  * The end user's IP, sent to Clokio as X-Clokio-Mcp-Client-Ip (believed there
- * only with the internal secret). Behind Railway and Cloudflare:
- * CF-Connecting-IP, else X-Real-IP, else the first X-Forwarded-For hop when
- * the immediate peer is in MCP_TRUSTED_PROXIES, else the socket address.
- * A value that is not an IP address is skipped.
+ * only with the internal secret) and the key of the session-miss limiter.
+ * X-Real-IP, else the socket address. Railway overwrites X-Real-IP with the
+ * real visitor, also behind Cloudflare, so a client cannot choose it.
+ * CF-Connecting-IP and X-Forwarded-For are never believed: a client can send
+ * either one, and only X-Real-IP is replaced at the edge. A value that is not
+ * an IP address is skipped.
  */
-export function clientIpOf(req, trustedProxies) {
-    const cf = validIp(header(req, 'cf-connecting-ip'));
-    if (cf)
-        return cf;
+export function clientIpOf(req) {
     const real = validIp(header(req, 'x-real-ip'));
     if (real)
         return real;
-    const peer = validIp((req.socket.remoteAddress ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, ''));
-    if (peer && trustedProxies.has(peer)) {
-        const first = validIp(header(req, 'x-forwarded-for')?.split(',')[0]);
-        if (first)
-            return first;
-    }
-    return peer;
+    return validIp((req.socket.remoteAddress ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, ''));
 }
 function bearerOf(req) {
     const m = /^Bearer\s+(\S+)\s*$/i.exec(header(req, 'authorization') ?? '');
     return m ? m[1] : undefined;
 }
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
-async function readBody(req) {
-    const chunks = [];
-    let size = 0;
-    for await (const chunk of req) {
-        size += chunk.length;
-        if (size > MAX_BODY_BYTES)
-            return null;
-        chunks.push(chunk);
-    }
-    return Buffer.concat(chunks);
+/**
+ * Read the request body up to MAX_BODY_BYTES. A declared Content-Length over
+ * the cap is refused before a byte is read; a streamed body that passes it
+ * stops being collected at that point. Either way the caller answers 413 and
+ * then discards the rest (discardRest), so the client receives the 413
+ * rather than a reset connection.
+ */
+function readBody(req) {
+    const declared = Number(header(req, 'content-length'));
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES)
+        return Promise.resolve({ kind: 'too_large' });
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        let size = 0;
+        const onData = (chunk) => {
+            size += chunk.length;
+            if (size > MAX_BODY_BYTES) {
+                cleanup();
+                resolve({ kind: 'too_large' });
+                return;
+            }
+            chunks.push(chunk);
+        };
+        const onEnd = () => {
+            cleanup();
+            resolve({ kind: 'ok', body: Buffer.concat(chunks) });
+        };
+        const onError = (e) => {
+            cleanup();
+            reject(e);
+        };
+        const cleanup = () => {
+            req.off('data', onData);
+            req.off('end', onEnd);
+            req.off('error', onError);
+        };
+        req.on('data', onData);
+        req.on('end', onEnd);
+        req.on('error', onError);
+    });
+}
+/**
+ * After an early answer (no bearer, 413, 429): let the rest of the body flow
+ * into nothing so the response is delivered, and close the connection once
+ * the response is out instead of reading an oversized body forever.
+ */
+function discardRest(req, res) {
+    if (req.complete)
+        return;
+    res.once('finish', () => {
+        if (!req.complete)
+            setTimeout(() => req.destroy(), 1_000).unref();
+    });
+    req.resume();
 }
 function sendJson(res, status, body, headers = {}) {
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
@@ -245,28 +336,43 @@ function buildMcpServer(session, base) {
 const FORWARDED_HEADERS = ['accept', 'content-type', 'mcp-protocol-version'];
 export function createHttpHandler(env) {
     const cache = new SessionCache();
-    const wwwAuthenticate = `Bearer resource_metadata="${metadataUrl(env)}"`;
+    const misses = new MissLimiter();
+    const resourceMetadata = `resource_metadata="${metadataUrl(env)}"`;
     const metadata = {
         resource: resourceUrl(env),
         authorization_servers: [env.authServer],
         bearer_methods_supported: ['header'],
     };
-    const unauthorized = (res) => sendJson(res, 401, { error: 'invalid_token', error_description: 'A valid Clokio access token is required.' }, { 'WWW-Authenticate': wwwAuthenticate });
+    // No token: name the metadata only (RFC 6750 3.1: no error code when the
+    // request carried no credential). A token Clokio refused: invalid_token.
+    const noToken = (res) => sendJson(res, 401, { error: 'unauthorized', error_description: 'A Clokio access token is required.' }, { 'WWW-Authenticate': `Bearer ${resourceMetadata}` });
+    const invalidToken = (res) => sendJson(res, 401, { error: 'invalid_token', error_description: 'The access token is invalid or expired.' }, { 'WWW-Authenticate': `Bearer error="invalid_token", ${resourceMetadata}` });
     async function handleMcp(req, res) {
+        // The bearer first: without one nothing of the body is read.
         const token = bearerOf(req);
-        if (!token)
-            return unauthorized(res);
-        const body = await readBody(req);
-        if (body === null)
-            return jsonRpcError(res, 413, 'Request body too large.');
-        const clientIp = clientIpOf(req, env.trustedProxies);
+        if (!token) {
+            discardRest(req, res);
+            return noToken(res);
+        }
+        const read = await readBody(req);
+        if (read.kind === 'too_large') {
+            discardRest(req, res);
+            return jsonRpcError(res, 413, 'Request body too large.', { Connection: 'close' });
+        }
+        const body = read.body;
+        const clientIp = clientIpOf(req);
         const key = createHash('sha256').update(token).digest('hex');
         let session = cache.get(key);
         if (!session) {
+            // A cache miss costs a call to Clokio: limited per client IP.
+            const wait = misses.hit(clientIp ?? 'unknown');
+            if (wait)
+                return jsonRpcError(res, 429, 'Too many requests. Try again shortly.', { 'Retry-After': String(wait) });
             const answer = await fetchSession(env, token, clientIp);
             if (answer.kind === 'unauthorized') {
                 cache.delete(key);
-                return unauthorized(res);
+                logSessionRefused();
+                return invalidToken(res);
             }
             if (answer.kind === 'error') {
                 process.stderr.write(`clokio-mcp: session check failed: ${answer.message}\n`);
@@ -300,9 +406,14 @@ export function createHttpHandler(env) {
             const payload = Buffer.from(await response.arrayBuffer());
             // Any 401 from Clokio during this request: the token is no longer
             // good. Answer HTTP 401 (the client refreshes), never the tool result.
+            // The whole JSON-RPC answer is discarded, so a write that already
+            // succeeded earlier in this request (a batch, or a tool that wrote
+            // before a later call was refused) is not reported; the client may
+            // retry it after refreshing, and an idempotent write (Idempotency-Key)
+            // is the only kind that cannot then happen twice.
             if (tokenRefused) {
                 cache.delete(key);
-                return unauthorized(res);
+                return invalidToken(res);
             }
             const out = {};
             response.headers.forEach((value, name) => {
@@ -330,7 +441,9 @@ export function createHttpHandler(env) {
             res.end(JSON.stringify(metadata));
             return;
         }
-        if (path === '/mcp') {
+        // /mcp/ is the same endpoint as /mcp (a client that appends a slash to
+        // the connector URL must not get a 404 it cannot explain).
+        if (path === '/mcp' || path === '/mcp/') {
             // Stateless: no SSE stream to open (GET) and no session to end (DELETE).
             if (method !== 'POST')
                 return jsonRpcError(res, 405, 'Method not allowed.', { Allow: 'POST' });
@@ -351,6 +464,17 @@ export async function startHttpServer(env) {
                 res.end();
         });
     });
+    // Timeouts. requestTimeout bounds a whole request, the tool calls included:
+    // 120 s, above the session check (15 s) and the slowest expected tool (a
+    // large attachment download rendered inline, tens of seconds); a request
+    // still running then is cut. keepAliveTimeout 65 s outlives the 60 s idle
+    // timeout common at proxies, so the proxy, never we, closes an idle
+    // connection; headersTimeout must exceed it. maxRequestsPerSocket spreads
+    // long-lived proxy connections across restarts.
+    server.requestTimeout = 120_000;
+    server.keepAliveTimeout = 65_000;
+    server.headersTimeout = 66_000;
+    server.maxRequestsPerSocket = 1_000;
     server.listen(env.port, env.host);
     await once(server, 'listening');
     const port = server.address().port;

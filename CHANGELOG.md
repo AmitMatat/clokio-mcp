@@ -8,10 +8,12 @@ with OAuth for MCP and `GET /api/mcp/session` (branch `feature/remote-mcp`); std
 - `node dist/index.js --http`: a stateless Streamable HTTP server (`POST /mcp`, `GET /mcp` 405,
   `/.well-known/oauth-protected-resource`, `/health`). Each request carries the user's OAuth bearer token;
   the session check is cached for 60 s under the token's SHA-256. Env: `PORT`, `CLOKIO_BASE_URL`,
-  `MCP_INTERNAL_SECRET`, `MCP_PUBLIC_URL`, `CLOKIO_AUTH_SERVER`, optional `MCP_TRUSTED_PROXIES`.
-  See "Remote mode" in the README.
+  `MCP_INTERNAL_SECRET`, `MCP_PUBLIC_URL`, `CLOKIO_AUTH_SERVER`. See "Remote mode" in the README.
+- The client IP is `X-Real-IP`, else the socket address; `CF-Connecting-IP` and `X-Forwarded-For` are
+  never believed. Session-cache misses are limited to 60 a minute per IP (429 with `Retry-After`).
 - A 401 from Clokio, on the session check or during a tool call, is answered as HTTP 401 with
-  `WWW-Authenticate: Bearer resource_metadata=...`, never as a tool error.
+  `WWW-Authenticate: Bearer error="invalid_token", resource_metadata=...`, never as a tool error;
+  no token at all is 401 with `resource_metadata` only.
 - Employee level: task and document tools on `/api/employee` plus tickets, CRM and to-dos on `/api/v1`.
   Organization level: the toolsets the connection's scopes reach.
 - In HTTP mode, tools whose optional local file parameter is removed say so in their description, and

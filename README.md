@@ -380,16 +380,15 @@ Environment:
   variable is ignored. Clokio matches it exactly against its `mcp.resource_url`.
 - `CLOKIO_AUTH_SERVER`: the authorization server named in the metadata
   (default `https://app.clokio.io`).
-- `MCP_TRUSTED_PROXIES` (optional): comma separated proxy IPs whose
-  `X-Forwarded-For` first hop is believed (see client IP below).
 
 `CLOKIO_API_KEY`, `CLOKIO_EMPLOYEE_KEY`, `CLOKIO_DEFAULT_ACTOR` and
 `CLOKIO_TOOLSETS` are not read in this mode.
 
 Routes:
 
-- `POST /mcp`: the MCP endpoint, stateless (no `Mcp-Session-Id`; a fresh server
-  per request). Answers in JSON, not SSE.
+- `POST /mcp` (also `/mcp/`): the MCP endpoint, stateless (no `Mcp-Session-Id`;
+  a fresh server per request). Answers in JSON, not SSE. Bodies over 4 MB are
+  `413`.
 - `GET /mcp`: `405` (no server-initiated stream in stateless mode).
 - `GET /.well-known/oauth-protected-resource` (also with a `/mcp` suffix): the
   protected resource metadata, `{resource, authorization_servers, bearer_methods_supported}`.
@@ -397,10 +396,17 @@ Routes:
 
 How a request is served:
 
-- No bearer, or Clokio refuses the token (401 on `GET /api/mcp/session`, or on
-  any API call a tool makes): **HTTP 401** with
-  `WWW-Authenticate: Bearer resource_metadata="<MCP_PUBLIC_URL>/.well-known/oauth-protected-resource"`,
-  so Claude refreshes the token. It is never a tool error text.
+- No bearer: **HTTP 401** with
+  `WWW-Authenticate: Bearer resource_metadata="<MCP_PUBLIC_URL>/.well-known/oauth-protected-resource"`.
+  The body is not read.
+- Clokio refuses the token (401 on `GET /api/mcp/session`, or on any API call
+  a tool makes): **HTTP 401** with
+  `WWW-Authenticate: Bearer error="invalid_token", resource_metadata="..."`, so
+  Claude refreshes the token. It is never a tool error text. A refusal at the
+  session check is logged (status only, at most once a minute), which is how a
+  wrong `MCP_INTERNAL_SECRET` shows up.
+- Session-cache misses are limited to 60 a minute per client IP; over that the
+  answer is `429` with `Retry-After` and Clokio is not asked.
 - The session answer is cached for 60 seconds under the SHA-256 of the token
   (at most 1,000 entries), and dropped on any 401. Tokens are never logged or
   stored, and request headers are never logged.
@@ -417,12 +423,15 @@ How a request is served:
   served and one warning line is logged.
 
 Client IP: the end user's IP is passed to Clokio as `X-Clokio-Mcp-Client-Ip`
-(believed there only with the internal secret). Behind Railway and Cloudflare
-it is `CF-Connecting-IP` if present, else `X-Real-IP`, else the first
-`X-Forwarded-For` hop when the immediate peer is in `MCP_TRUSTED_PROXIES`, else
-the socket address. A value that is not an IP address is skipped. These
-headers are only trustworthy when the service is reachable through the proxy
-alone.
+(believed there only with the internal secret) and keys the miss limiter. It
+is `X-Real-IP` if present, else the socket address. Railway overwrites
+`X-Real-IP` with the real visitor, also behind Cloudflare. `CF-Connecting-IP`
+and `X-Forwarded-For` are never believed, because a client can send them
+itself. A value that is not an IP address is skipped.
+
+Server timeouts: a request may run 120 s (the session check plus the slowest
+tool call), headers must arrive within 66 s, idle keep-alive connections close
+after 65 s, and a connection serves at most 1,000 requests.
 
 ## Security
 
