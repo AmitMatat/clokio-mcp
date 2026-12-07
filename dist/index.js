@@ -33,7 +33,7 @@ import { registerFormTools } from './tools/forms.js';
  * The optional tool groups a session can turn OFF.
  *
  * tools/list is ~8k tokens with everything registered, and a task-focused
- * session never touches the 13 attendance/leave/time tools or the 5 employee
+ * session never touches the 14 attendance/leave/time tools or the 5 employee
  * ones. Setting e.g. CLOKIO_TOOLSETS=tasks drops them, cutting the per-session
  * cost.
  *

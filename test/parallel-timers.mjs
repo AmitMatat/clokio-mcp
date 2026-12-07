@@ -29,10 +29,15 @@ const srv = createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
     const path = u.pathname.replace('/api/v1', '');
     hits.push({ method: req.method, path, body: raw ? JSON.parse(raw) : null });
-    res.writeHead(200, { 'content-type': 'application/json' });
     let data = { entry: E2 };
     if (path === '/timer/stop-all') data = { entries: [E1, E2] };
     if (path === '/timer/active') data = { entry: E2, entries: [E1, E2] };
+    if (path === '/timer/start' && raw.includes('"task_id":99')) {
+      res.writeHead(409, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ status: 'error', message: 'A timer is already running on this task.', code: 'TIMER_ON_TASK', data: { entry: E1 } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
     if (path === '/timer/start') data = { entry: E2, stopped_entry: E1, stopped_entries: [E1] };
     res.end(JSON.stringify({ status: 'success', message: 'ok', data }));
   });
@@ -47,6 +52,7 @@ const calls = [
   ['clokio_stop_timer', {}],
   ['clokio_stop_all_timers', {}],
   ['clokio_get_active_timer', {}],
+  ['clokio_start_timer', { task_id: 99 }],
 ];
 const lines = [
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}',
@@ -79,9 +85,9 @@ child.kill();
 srv.close();
 
 const errored = (id) => Boolean(results[id]?.result?.isError || results[id]?.error);
-check('all five calls succeed', [100, 101, 102, 103, 104].map(errored), [false, false, false, false, false]);
+check('the five good calls succeed', [100, 101, 102, 103, 104].map(errored), [false, false, false, false, false]);
 check('the HTTP calls, in order', hits.map((h) => [h.method, h.path]), [
-  ['POST', '/timer/start'], ['POST', '/timer/stop'], ['POST', '/timer/stop'], ['POST', '/timer/stop-all'], ['GET', '/timer/active'],
+  ['POST', '/timer/start'], ['POST', '/timer/stop'], ['POST', '/timer/stop'], ['POST', '/timer/stop-all'], ['GET', '/timer/active'], ['POST', '/timer/start'],
 ]);
 check('start passes replace_entry_id', hits[0]?.body, { task_id: 6, replace_entry_id: 11 });
 check('stop passes entry_id', hits[1]?.body, { entry_id: 12 });
@@ -98,6 +104,8 @@ check('no description says "the running timer"',
 check('active timer description names entries', /entries/.test(tools.clokio_get_active_timer?.description ?? ''), true);
 
 const text = (id) => results[id]?.result?.content?.[0]?.text ?? '';
+check('a TIMER_ON_TASK 409 names the blocking timer', /already running on this task\..*Running: .*#11/.test(text(105)), true);
+check('active answer has one summary line per entry', JSON.parse(text(104)).entry_lines?.length, 2);
 check('active answer keeps entries', JSON.parse(text(104)).entries?.length, 2);
 check('stop-all answer lists the stopped entries', JSON.parse(text(103)).entries?.length, 2);
 check('start answer keeps stopped_entries', JSON.parse(text(100)).stopped_entries?.length, 1);

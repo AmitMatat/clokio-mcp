@@ -583,10 +583,13 @@ export function registerAttendanceTools(server: McpServer, config: ClokioConfig)
           }),
         );
       } catch (e) {
-        // The 409 carries the running entry: name it in the same one-line form.
-        const active = e instanceof ClokioApiError ? (e.body as any)?.data?.active_entry : undefined;
-        if (e instanceof ClokioApiError && active && typeof active === 'object') {
-          throw new ClokioApiError(e.status, `${e.message} Running: ${timeEntryLine(active)}`, e.body);
+        // The 409 carries the blocking timer(s): name them in the same one-line form.
+        // data.active_entry (one timer, setting off), data.entry (TIMER_ON_TASK), data.running (TIMER_LIMIT, a list).
+        const d = e instanceof ClokioApiError ? (e.body as any)?.data : undefined;
+        const blocking: any[] = [d?.active_entry, d?.entry, ...(Array.isArray(d?.running) ? d.running : [])]
+          .filter((x) => x && typeof x === 'object');
+        if (e instanceof ClokioApiError && blocking.length > 0) {
+          throw new ClokioApiError(e.status, `${e.message} Running: ${blocking.map((x) => timeEntryLine(x)).join(' | ')}`, e.body);
         }
         throw e;
       }
@@ -621,7 +624,7 @@ export function registerAttendanceTools(server: McpServer, config: ClokioConfig)
     description:
       "Stop EVERY running timer of the API key's ACTING person (never anyone else's), oldest first, and return them in entries " +
       '(an empty list when none ran: never refused for having none). Needs time_entries:write (Full access, or listed on the key). ' +
-      'Each entry gets its entry_line. Needs a Clokio server with several-timers support (0.45.0 backend); an older server answers 404.',
+      'The answer also has an entry_lines array, parallel to entries (one-line summaries). Needs a Clokio server with several-timers support (0.45.0 backend); an older server answers 404.',
     schema: {},
     mutates: true,
     handler: async (_args, cfg) => {
@@ -636,10 +639,14 @@ export function registerAttendanceTools(server: McpServer, config: ClokioConfig)
     name: 'clokio_get_active_timer',
     description:
       "Every timer running for the API key's ACTING person: entries lists every running timer, oldest first, and entry is the newest one " +
-      '(null when none runs). Needs time_entries:read. ' +
+      '(null when none runs); entry_lines has a one-line summary per entry of entries, in the same order. Needs time_entries:read. ' +
       ENTRY_LINE_NOTE,
     schema: {},
-    handler: async (_args, cfg) => withEntryLine(await request<any>(cfg, '/timer/active')),
+    handler: async (_args, cfg) => {
+      const res = withEntryLine(await request<any>(cfg, '/timer/active'));
+      if (!Array.isArray(res?.entries)) return res;
+      return { ...res, entry_lines: res.entries.map((e: any) => timeEntryLine(e)) };
+    },
   });
 
   registerTool(server, config, {

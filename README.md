@@ -205,7 +205,7 @@ employee and the server refuses one.
   overlap with another time entry of the same person (their running timer and
   an overnight entry from the day before included) is refused.
 - `clokio_update_time_entry` and `clokio_delete_time_entry` (0.22.0) change or remove one of the acting person's own entries (ids from `clokio_list_time_entries`, which prints local times in the person's current zone since 0.23.0, or UTC on an older server); edits take local times in that same zone and get the same checks; a running entry must be stopped before its times change or it is deleted.
-- `clokio_start_timer` is refused while a timer runs; `force: true` stops it
+- With one timer at a time (the default), `clokio_start_timer` is refused while a timer runs; `force: true` stops it
   and starts the new one. `clokio_stop_timer` is refused when nothing runs.
 - **Several timers at once** (0.45.0, when the organisation allows it): up to 4,
   one per task (timers with no task count as one). A start can be refused
