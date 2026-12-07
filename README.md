@@ -433,6 +433,13 @@ Server timeouts: a request may run 120 s (the session check plus the slowest
 tool call), headers must arrive within 66 s, idle keep-alive connections close
 after 65 s, and a connection serves at most 1,000 requests.
 
+Docker (Railway): the `Dockerfile` builds from source in two stages (dev
+dependencies for `tsc`, then a runtime image with production dependencies only,
+`NODE_ENV=production`, running as the `node` user) and starts
+`node dist/index.js --http`. Build it with `docker build -t clokio-mcp-remote .`
+and run it with `MCP_INTERNAL_SECRET` set; `GET /health` answers once it is up.
+The Railway service builds this repository, so it does not need an npm publish.
+
 ## Security
 
 - The server contains **no secrets**. Your API key lives only in your local
