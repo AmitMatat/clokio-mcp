@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.45.0
+
+Voice notes and phone calls in a ticket (ticket 5328, 2026-12-07).
+**Backend dependency:** the Clokio backend with `attachments[].transcript` on ticket messages
+(branch `fix/transcription-out-of-credit`); an older server sends no transcript, and nothing breaks.
+
+- `clokio_get_ticket` and `clokio_list_ticket_messages` print a voice note's transcript under its
+  files line (`[voice note #id transcript:]`), wrapped as untrusted customer content. Only notes
+  someone already transcribed in Clokio carry one; reading never transcribes. `max_chars` cuts it.
+- A phone call's facts, AI summary and transcript are now printed. The server always sent `call`,
+  and the tool description pointed at `call.transcript`, but the printout dropped it.
+- An outgoing call nobody answered (`kind: call`) is printed as `INTERNAL CALL`, never as a reply
+  to the customer.
+- Test: `test/voice-transcript-045.mjs`.
+
 ## 0.44.0
 
 Files inside a comment in employee mode (task #7616, field report 2026-11-26).
