@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z, ZodRawShape } from 'zod';
-import { ClokioApiError, ClokioConfig } from '../client.js';
+import { ClokioApiError, ClokioConfig, PATH_PARAMS, transportOf } from '../client.js';
 
 /**
  * A pre-built MCP result a handler may return instead of a plain value, for the
@@ -59,6 +59,22 @@ export function registerTool<S extends ZodRawShape>(
     handler: (args: z.infer<z.ZodObject<S>>, config: ClokioConfig) => Promise<unknown>;
   }
 ): void {
+  // HTTP mode (the remote connector) has no local disk to offer. Decided
+  // from the schema itself, never from a hand-kept list of tool names, so a
+  // new file tool is covered the day it is written: a REQUIRED path param
+  // means the tool cannot work at all and is not registered; an OPTIONAL one
+  // is dropped from the input schema (zod strips the unknown key from any
+  // call that still sends it). Required wins when a tool has both.
+  let schema: ZodRawShape = def.schema;
+  if (transportOf(config) === 'http') {
+    const present = PATH_PARAMS.filter((key) => Object.prototype.hasOwnProperty.call(def.schema, key));
+    if (present.some((key) => !def.schema[key].isOptional())) return;
+    if (present.length) {
+      schema = { ...def.schema };
+      for (const key of present) delete schema[key];
+    }
+  }
+
   const callback = async (args: any): Promise<CallToolResult> => {
       try {
         const result = await def.handler(args, config);
@@ -107,7 +123,7 @@ export function registerTool<S extends ZodRawShape>(
     def.name,
     {
       description: def.description,
-      inputSchema: def.schema,
+      inputSchema: schema,
       annotations: {
         readOnlyHint: !def.mutates,
         destructiveHint: def.mutates === 'destructive',

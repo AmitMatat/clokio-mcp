@@ -7,7 +7,7 @@
  * credential and redirect handling. This module never fetches; it only decides
  * what to DO with what it was given.
  */
-import { ClokioApiError, looksLikeText, requestRawBytes, seg, } from './client.js';
+import { assertLocalFiles, ClokioApiError, looksLikeText, requestRawBytes, seg, } from './client.js';
 import { mcpContent } from './tools/helpers.js';
 import { wrapInline, wrapUntrusted } from './untrusted.js';
 /**
@@ -175,8 +175,11 @@ function dosDateToIso(dosDate, dosTime) {
 /**
  * Write a buffer to an absolute-or-relative path, creating parent directories.
  * Refuses to overwrite unless told to. Returns the resolved absolute path.
+ * In HTTP mode (the remote connector) it refuses before touching the disk:
+ * the "local" disk there is the server's, never the person's.
  */
-export async function saveBuffer(buffer, savePath, overwrite) {
+export async function saveBuffer(config, buffer, savePath, overwrite) {
+    assertLocalFiles(config);
     const { mkdir, writeFile, access } = await import('node:fs/promises');
     const { dirname, resolve } = await import('node:path');
     const abs = resolve(savePath);
@@ -208,7 +211,7 @@ export async function saveBuffer(buffer, savePath, overwrite) {
  */
 export async function downloadAttachment(config, taskId, attachmentId, opts) {
     const { buffer, contentType } = await requestRawBytes(config, `/tasks/${taskId}/attachments/${attachmentId}`);
-    return renderDownload(buffer, contentType, opts);
+    return renderDownload(config, buffer, contentType, opts);
 }
 /**
  * Download one Docs attachment
@@ -224,7 +227,7 @@ export async function downloadDocAttachment(config, docId, storagePath, opts) {
     // The type-detection hint: the caller's name, else what the response
     // declared, else the last segment of the storage path.
     const hint = opts.fileName ?? fileName ?? storagePath.split('/').pop();
-    return renderDownload(buffer, contentType, { ...opts, fileName: hint });
+    return renderDownload(config, buffer, contentType, { ...opts, fileName: hint });
 }
 /**
  * A file name reduced to a TYPE HINT (N16): `attachment.<ext>` when it ends in
@@ -245,7 +248,7 @@ export function typeHintOnly(name) {
  */
 async function downloadCustomerFile(config, path, opts) {
     const { buffer, contentType, fileName } = await requestRawBytes(config, path);
-    return renderDownload(buffer, contentType, {
+    return renderDownload(config, buffer, contentType, {
         savePath: opts.savePath,
         overwrite: opts.overwrite,
         fileName: typeHintOnly(opts.fileName ?? fileName),
@@ -312,7 +315,7 @@ export function inlineMediaRows(task, comments) {
  */
 export async function downloadTaskMedia(config, taskId, path, opts) {
     const { buffer, contentType } = await requestRawBytes(config, `/tasks/${seg(taskId)}/media`, { path });
-    return renderDownload(buffer, contentType, {
+    return renderDownload(config, buffer, contentType, {
         savePath: opts.savePath,
         overwrite: opts.overwrite,
         fileName: typeHintOnly(path.split('/').pop()),
@@ -333,10 +336,10 @@ function wrapCapped(body, truncated) {
  * `wrap` (ticket files only) puts the customer's text, PDF text and ZIP entry
  * names inside the untrusted-content wrapper. Images stay images.
  */
-export async function renderDownload(buffer, contentType, opts) {
+export async function renderDownload(config, buffer, contentType, opts) {
     const kb = (buffer.byteLength / 1024).toFixed(1);
     if (opts.savePath) {
-        const abs = await saveBuffer(buffer, opts.savePath, opts.overwrite ?? false);
+        const abs = await saveBuffer(config, buffer, opts.savePath, opts.overwrite ?? false);
         const saved = {
             saved_to: abs,
             file_name: opts.fileName,

@@ -9,6 +9,7 @@
  */
 
 import {
+  assertLocalFiles,
   ClokioApiError,
   ClokioConfig,
   looksLikeText,
@@ -201,12 +202,16 @@ function dosDateToIso(dosDate: number, dosTime: number): string | null {
 /**
  * Write a buffer to an absolute-or-relative path, creating parent directories.
  * Refuses to overwrite unless told to. Returns the resolved absolute path.
+ * In HTTP mode (the remote connector) it refuses before touching the disk:
+ * the "local" disk there is the server's, never the person's.
  */
 export async function saveBuffer(
+  config: ClokioConfig,
   buffer: Buffer,
   savePath: string,
   overwrite: boolean
 ): Promise<string> {
+  assertLocalFiles(config);
   const { mkdir, writeFile, access } = await import('node:fs/promises');
   const { dirname, resolve } = await import('node:path');
   const abs = resolve(savePath);
@@ -259,7 +264,7 @@ export async function downloadAttachment(
     config,
     `/tasks/${taskId}/attachments/${attachmentId}`
   );
-  return renderDownload(buffer, contentType, opts);
+  return renderDownload(config, buffer, contentType, opts);
 }
 
 /**
@@ -285,7 +290,7 @@ export async function downloadDocAttachment(
   // The type-detection hint: the caller's name, else what the response
   // declared, else the last segment of the storage path.
   const hint = opts.fileName ?? fileName ?? storagePath.split('/').pop();
-  return renderDownload(buffer, contentType, { ...opts, fileName: hint });
+  return renderDownload(config, buffer, contentType, { ...opts, fileName: hint });
 }
 
 /**
@@ -312,7 +317,7 @@ async function downloadCustomerFile(
   opts: { fileName?: string; savePath?: string; overwrite?: boolean }
 ): Promise<unknown> {
   const { buffer, contentType, fileName } = await requestRawBytes(config, path);
-  return renderDownload(buffer, contentType, {
+  return renderDownload(config, buffer, contentType, {
     savePath: opts.savePath,
     overwrite: opts.overwrite,
     fileName: typeHintOnly(opts.fileName ?? fileName),
@@ -408,7 +413,7 @@ export async function downloadTaskMedia(
   opts: { savePath?: string; overwrite?: boolean }
 ): Promise<unknown> {
   const { buffer, contentType } = await requestRawBytes(config, `/tasks/${seg(taskId)}/media`, { path });
-  return renderDownload(buffer, contentType, {
+  return renderDownload(config, buffer, contentType, {
     savePath: opts.savePath,
     overwrite: opts.overwrite,
     fileName: typeHintOnly(path.split('/').pop()),
@@ -431,6 +436,7 @@ function wrapCapped(body: string, truncated: boolean): string {
  * names inside the untrusted-content wrapper. Images stay images.
  */
 export async function renderDownload(
+  config: ClokioConfig,
   buffer: Buffer,
   contentType: string,
   opts: { fileName?: string; savePath?: string; overwrite?: boolean; wrap?: boolean }
@@ -438,7 +444,7 @@ export async function renderDownload(
   const kb = (buffer.byteLength / 1024).toFixed(1);
 
   if (opts.savePath) {
-    const abs = await saveBuffer(buffer, opts.savePath, opts.overwrite ?? false);
+    const abs = await saveBuffer(config, buffer, opts.savePath, opts.overwrite ?? false);
     const saved: SavedFile = {
       saved_to: abs,
       file_name: opts.fileName,

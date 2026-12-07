@@ -2,7 +2,7 @@ import { basename } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { z } from 'zod';
 import { markdownToHtml, escapeHtml, IMAGE_EXT, VIDEO_EXT } from '../markdown.js';
-import { ClokioApiError, request, requestUpload } from '../client.js';
+import { assertLocalFiles, ClokioApiError, request, requestUpload } from '../client.js';
 import { idAliasShape, registerTool, withIdAlias } from './helpers.js';
 import { asAttachmentArray, downloadAttachment, downloadTaskMedia, inlineMediaRows, safeAttachmentName, stampIsLatest, } from '../attachments.js';
 /** See employees.ts - the same stable-identifier rule applies to task filters. */
@@ -496,6 +496,10 @@ async function commentFileBlockUnchecked(cfg, taskId, file) {
  * already uploaded stay on the task and the error says so. The caller posts.
  */
 export async function commentHtmlWithFiles(cfg, taskId, text, paths) {
+    // HTTP mode withholds file_paths from the schema; this also stops the stat
+    // in planCommentFiles should a path ever arrive another way.
+    if (paths.length)
+        assertLocalFiles(cfg);
     const files = await planCommentFiles(paths);
     if (text.length + files.length * FILE_BLOCK_CHARS > COMMENT_MAX_CHARS) {
         throw new Error(`The comment with its ${files.length} file(s) would pass the ${COMMENT_MAX_CHARS}-character limit; shorten the text. Nothing was uploaded.`);

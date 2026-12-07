@@ -3,10 +3,32 @@
  *
  * Every tool goes through this module; nothing else builds a fetch. Auth is
  * the per-user `CLOKIO_API_KEY` sent as `X-API-Key`, exactly as the
- * clokio-task CLI does. The key carries its own scopes (and, for documents,
+ * clokio-task CLI does (or, on the hosted remote connector, a user's OAuth
+ * bearer token: see ClokioAuth and authHeaders). The key carries its own scopes (and, for documents,
  * its "acts as" employee), so this server never re-implements authorization -
  * a 403/404/422 from the API is surfaced verbatim.
  */
+/**
+ * Tool arguments that name a path on THIS machine. In HTTP mode a tool that
+ * requires one is not registered, and an optional one is dropped from the
+ * tool's input schema (registerTool in tools/helpers.ts).
+ */
+export const PATH_PARAMS = ['file_path', 'file_paths', 'save_path', 'save_dir'];
+export const LOCAL_FILES_UNAVAILABLE = 'Local files are not available on the remote connector.';
+/** The transport a config runs over; absent means stdio, as before. */
+export function transportOf(config) {
+    return config.transport ?? 'stdio';
+}
+/**
+ * Refuse any local file read or write in HTTP mode. Called first thing by
+ * every primitive that touches the disk, so nothing is read, statted, created
+ * or sent before the refusal.
+ */
+export function assertLocalFiles(config) {
+    if (transportOf(config) !== 'stdio') {
+        throw new Error(LOCAL_FILES_UNAVAILABLE);
+    }
+}
 export function loadConfig() {
     const adminKey = process.env.CLOKIO_API_KEY?.trim();
     const employeeKey = process.env.CLOKIO_EMPLOYEE_KEY?.trim();
@@ -31,15 +53,30 @@ export function loadConfig() {
     if (defaultActor && !/^[A-Za-z0-9_-]{1,50}$/.test(defaultActor)) {
         throw new Error('CLOKIO_DEFAULT_ACTOR must be an employee_code (1-50 chars of letters, digits, _ or -).');
     }
-    return { baseUrl, mode, apiKey, defaultActor };
+    return { baseUrl, mode, apiKey, auth: { kind: 'key', key: apiKey }, transport: 'stdio', defaultActor };
 }
 /** The URL prefix the mode talks to. */
 export function apiPrefix(config) {
     return config.mode === 'employee' ? '/api/employee' : '/api/v1';
 }
-/** The one header that authenticates the mode's key. */
+/**
+ * The headers that authenticate a request: the mode's key header for the key
+ * form, or the bearer token plus the internal secret (and the end user's IP
+ * when known) for the remote connector. Every request path builds its
+ * credential here and nowhere else.
+ */
 export function authHeaders(config) {
-    return config.mode === 'employee' ? { 'X-Employee-Key': config.apiKey } : { 'X-API-Key': config.apiKey };
+    const auth = config.auth ?? { kind: 'key', key: config.apiKey ?? '' };
+    if (auth.kind === 'bearer') {
+        const headers = {
+            Authorization: `Bearer ${auth.token}`,
+            'X-Clokio-Mcp': auth.internalSecret,
+        };
+        if (auth.clientIp)
+            headers['X-Clokio-Mcp-Client-Ip'] = auth.clientIp;
+        return headers;
+    }
+    return config.mode === 'employee' ? { 'X-Employee-Key': auth.key } : { 'X-API-Key': auth.key };
 }
 /**
  * Assemble an /api/v1 request URL and enforce the prefix guard.
@@ -294,6 +331,8 @@ export async function requestRaw(config, path, fileName) {
  * exactly as elsewhere - multipart does not change where the credential goes.
  */
 export async function requestUpload(config, path, filePath, fields = {}) {
+    // Before anything else: in HTTP mode no file is read and nothing is sent.
+    assertLocalFiles(config);
     const { readFile } = await import('node:fs/promises');
     const { basename } = await import('node:path');
     const auth = authHeaders(config);
@@ -350,11 +389,17 @@ export async function request(config, path, options = {}) {
     const { method = 'GET', query, body, headers: extra, onHeaders, timeoutMs } = options;
     const url = buildUrl(config, path);
     applyQuery(url, query);
-    const headers = {
-        ...(extra ?? {}),
-        ...authHeaders(config),
-        Accept: 'application/json',
-    };
+    // An extra header may never replace OR duplicate a credential or Accept.
+    // Spreading alone is not enough: keys differ by case ('authorization' vs
+    // 'Authorization'), and fetch would join both values into one header.
+    const auth = authHeaders(config);
+    const reserved = new Set([...Object.keys(auth), 'Accept', 'X-API-Key', 'X-Employee-Key', 'Authorization', 'X-Clokio-Mcp', 'X-Clokio-Mcp-Client-Ip'].map((k) => k.toLowerCase()));
+    const headers = {};
+    for (const [k, v] of Object.entries(extra ?? {})) {
+        if (!reserved.has(k.toLowerCase()))
+            headers[k] = v;
+    }
+    Object.assign(headers, auth, { Accept: 'application/json' });
     let payload;
     if (body !== undefined) {
         headers['Content-Type'] = 'application/json';
