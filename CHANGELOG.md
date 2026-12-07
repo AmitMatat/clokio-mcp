@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.45.0
+
+Several running timers. **Backend dependency:** the Clokio backend with `feature/parallel-timers`
+(`replace_entry_id`, `entry_id`, `POST /timer/stop-all`, `entries` on `GET /timer/active`); an older server
+ignores or refuses the new fields.
+
+- `clokio_start_timer` takes `replace_entry_id` (stop that timer and start the new one). `force` is refused
+  (422 `FORCE_NEEDS_ENTRY`) when the organisation runs several timers. A refused start can be
+  `TIMER_LIMIT` or `TIMER_ON_TASK` (409). The answer lists `stopped_entries`.
+- `clokio_stop_timer` takes `entry_id`; with several timers running and no id it is refused
+  (422 `ENTRY_ID_REQUIRED`).
+- New `clokio_stop_all_timers` (`POST /timer/stop-all`, attendance toolset, not offered in employee mode, which
+  has no timer tools): stops every running timer, answers `entries` and `entry_lines`.
+- `clokio_get_active_timer` returns `entries` (every running timer, oldest first) and `entry` (the newest).
+- Descriptions no longer say "the running timer"; with several timers an overlap is refused only on the same task.
+- Test: `test/parallel-timers.mjs`.
+
 ## 0.44.0
 
 Files inside a comment in employee mode (task #7616, field report 2026-11-26).

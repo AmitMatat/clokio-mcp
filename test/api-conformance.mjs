@@ -50,8 +50,9 @@ const TOOL_CALLS = [
   // Logging time (backend #5775). `body` lists every body key the tool can
   // send; it is checked against the spec's curated requestBody when one exists.
   { tool: 'clokio_log_time', method: 'post', path: '/time-entries', query: [], body: ['task_id', 'date', 'start', 'end', 'duration_minutes', 'description'] },
-  { tool: 'clokio_start_timer', method: 'post', path: '/timer/start', query: [], body: ['task_id', 'description', 'force'] },
-  { tool: 'clokio_stop_timer', method: 'post', path: '/timer/stop', query: [], body: [] },
+  { tool: 'clokio_start_timer', method: 'post', path: '/timer/start', query: [], body: ['task_id', 'description', 'force', 'replace_entry_id'] },
+  { tool: 'clokio_stop_timer', method: 'post', path: '/timer/stop', query: [], body: ['entry_id'] },
+  { tool: 'clokio_stop_all_timers', method: 'post', path: '/timer/stop-all', query: [] },
   { tool: 'clokio_get_active_timer', method: 'get', path: '/timer/active', query: [] },
   { tool: 'clokio_update_time_entry', method: 'patch', path: '/time-entries/{id}', query: [], body: ['task_id', 'date', 'start', 'end', 'duration_minutes', 'description'] },
   { tool: 'clokio_delete_time_entry', method: 'delete', path: '/time-entries/{id}', query: [] },

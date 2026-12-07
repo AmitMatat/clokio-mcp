@@ -103,7 +103,7 @@ through it.
 
 ## Tools
 
-207 tools across eleven areas. Read-only tools carry the MCP `readOnlyHint`; writes
+208 tools across eleven areas. Read-only tools carry the MCP `readOnlyHint`; writes
 are marked mutating (deletes are `destructive`).
 
 | Area | Tools |
@@ -189,7 +189,7 @@ answer 404).
 
 ## Logging time
 
-`clokio_log_time`, `clokio_start_timer`, `clokio_stop_timer` and
+`clokio_log_time`, `clokio_start_timer`, `clokio_stop_timer`, `clokio_stop_all_timers` (0.45.0) and
 `clokio_get_active_timer` (0.21.0) call `/api/v1/time-entries` and
 `/api/v1/timer/*`. The time is **always the key's acting person's** (its
 "acts as" employee, else the person who issued it); no tool takes an
@@ -207,6 +207,13 @@ employee and the server refuses one.
 - `clokio_update_time_entry` and `clokio_delete_time_entry` (0.22.0) change or remove one of the acting person's own entries (ids from `clokio_list_time_entries`, which prints local times in the person's current zone since 0.23.0, or UTC on an older server); edits take local times in that same zone and get the same checks; a running entry must be stopped before its times change or it is deleted.
 - `clokio_start_timer` is refused while a timer runs; `force: true` stops it
   and starts the new one. `clokio_stop_timer` is refused when nothing runs.
+- **Several timers at once** (0.45.0, when the organisation allows it): up to 4,
+  one per task (timers with no task count as one). A start can be refused
+  `TIMER_LIMIT` or `TIMER_ON_TASK` (409), and `force` is refused (422); to
+  switch, send `replace_entry_id` (the answer lists `stopped_entries`).
+  `clokio_stop_timer` then needs `entry_id`, `clokio_stop_all_timers` stops
+  every timer, and `clokio_get_active_timer` returns `entries` (all, oldest
+  first) beside `entry` (the newest). Overlap is refused only on the same task.
 - The task must be visible to that person, on an active project of your
   organisation; a board another organisation shared with you is refused.
 
