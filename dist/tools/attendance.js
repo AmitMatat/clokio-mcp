@@ -538,7 +538,7 @@ export function registerAttendanceTools(server, config) {
         description: "Stop a running timer of the API key's ACTING person (never anyone else's) and return the entry with its hours. " +
             'With one timer running it stops that one. When several run (the organisation allows it), pass entry_id (from clokio_get_active_timer entries) ' +
             'or the call is refused (422 ENTRY_ID_REQUIRED) and nothing stops; clokio_stop_all_timers stops them all. ' +
-            'Refused (409) when nothing is running or entry_id is not one of the person\'s running timers. Needs time_entries:write (Full access, or listed on the key). ' +
+            'Refused (409) when nothing is running and no entry_id was sent; an entry_id that is not one of the person\'s running timers (another person\'s, unknown or already stopped) is a 404 ENTRY_NOT_FOUND and nothing stops. Needs time_entries:write (Full access, or listed on the key). ' +
             'Short entries are kept (as on the web and mobile); one under a minute gets a warning field naming clokio_delete_time_entry. ' +
             ENTRY_LINE_NOTE,
         schema: {
@@ -590,9 +590,9 @@ export function registerAttendanceTools(server, config) {
             "On an entry that is on a task, project_id must be the task's own project: to move it elsewhere send task_id: null with it. " +
             'description (null or empty resets it to the task title, empty without a task), ' +
             'and/or the time: date (YYYY-MM-DD), start, end (HH:MM, LOCAL to that person) or duration_minutes (alone it keeps the start and sets the length; start alone moves the entry and keeps its length). ' +
-            'Parts you leave out keep their current values. Checks: at most 16 hours, nothing in the future, never inside that person\'s RUNNING timer; ' +
+            'Parts you leave out keep their current values. Checks: at most 16 hours, nothing in the future, never inside that person\'s RUNNING timer on the same task (with several timers allowed; with one timer at a time, any running timer); ' +
             'unlike clokio_log_time, an edit MAY overlap their finished entries (since 2026-11-03: undocumented time is recorded by lengthening an entry, so lengthen freely); an entry on an inactive project cannot change its time. ' +
-            'A RUNNING entry takes only task_id and description: stop it before changing its times. Entry ids come from clokio_list_time_entries. ' +
+            'A RUNNING entry takes only task_id and description: stop it before changing its times (with several timers allowed, moving it onto a task that already runs a timer is refused 422). Entry ids come from clokio_list_time_entries. ' +
             'Needs time_entries:write.',
         schema: {
             id: z.number().int().positive().describe('The entry id (clokio_list_time_entries)'),

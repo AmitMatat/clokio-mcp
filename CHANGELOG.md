@@ -14,7 +14,7 @@ ignores or refuses the new fields.
 - New `clokio_stop_all_timers` (`POST /timer/stop-all`, attendance toolset, not offered in employee mode, which
   has no timer tools): stops every running timer, answers `entries` and `entry_lines`.
 - `clokio_get_active_timer` returns `entries` (every running timer, oldest first) and `entry` (the newest).
-- Descriptions no longer say "the running timer"; with several timers an overlap is refused only on the same task.
+- Descriptions no longer assume a single timer: with several timers an overlap is refused only on the same task, and `clokio_update_time_entry` names that rule. `clokio_stop_timer` documents the backend's 404 `ENTRY_NOT_FOUND` for an `entry_id` that is not the person's running timer (409 stays for nothing running with no id). `clokio_stop_all_timers` needs a backend with `POST /api/v1/timer/stop-all`.
 - Test: `test/parallel-timers.mjs`.
 
 ## 0.44.0
