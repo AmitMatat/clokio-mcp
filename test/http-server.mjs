@@ -255,6 +255,13 @@ try {
   check('session call: bearer, secret, client IP, no key', [s0?.secret === SECRET, s0?.ip, s0?.apiKey, s0?.employeeKey], [true, '203.0.113.9', null, null]);
   check('employee: one session call for 3 requests (60 s cache)', sessionsFor(T.employee), 1);
 
+  // -- a request the SDK refuses is explained in the log (no params, no token)
+  const badProto = await post(T.employee, 'tools/list', {}, { 'MCP-Protocol-Version': '2099-01-01' });
+  check('unsupported protocol version: 400', badProto.status, 400);
+  await new Promise((r) => setTimeout(r, 50));
+  check('the 400 is explained in the log', /answered 400: Bad Request: Unsupported protocol version: 2099-01-01.*method: tools\/list, mcp-protocol-version: 2099-01-01/.test(err), true);
+  check('the log line carries no token', err.includes(T.employee), false);
+
   // -- client IP sources ----------------------------------------------------------
   apiHits.length = 0;
   await post(T.employee, 'tools/call', { name: 'clokio_get_task', arguments: { id: 7 } }, { 'X-Real-IP': '', 'CF-Connecting-IP': '198.51.100.66', 'X-Forwarded-For': '192.0.2.77, 10.0.0.1' });

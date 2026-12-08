@@ -406,6 +406,30 @@ function buildMcpServer(session, base) {
 }
 /** The headers the transport needs; never the Authorization header. */
 const FORWARDED_HEADERS = ['accept', 'content-type', 'mcp-protocol-version'];
+/**
+ * A JSON-RPC request the SDK refused (400 and the like): one line with the
+ * SDK's own message, the MCP-Protocol-Version header and the method names,
+ * never params or the token. Claude's first request of a connection was seen
+ * answered 400 (2026-12-08); this says why.
+ */
+function logProtocolRefusal(status, payload, protocolHeader, body) {
+    let reason = '?';
+    try {
+        reason = String(JSON.parse(payload.toString('utf8'))?.error?.message ?? '?');
+    }
+    catch {
+        /* not JSON */
+    }
+    let methods = '?';
+    try {
+        const parsed = JSON.parse(body.toString('utf8'));
+        methods = (Array.isArray(parsed) ? parsed : [parsed]).map((m) => String(m?.method ?? '(response)')).join(',');
+    }
+    catch {
+        methods = '(invalid JSON)';
+    }
+    process.stderr.write(`clokio-mcp: answered ${status}: ${reason.slice(0, 300)} (method: ${methods.slice(0, 200)}, mcp-protocol-version: ${protocolHeader ?? 'none'})\n`);
+}
 export function createHttpHandler(env) {
     const cache = new SessionCache();
     const tokenMisses = new MissLimiter(MISSES_PER_TOKEN);
@@ -546,6 +570,8 @@ export function createHttpHandler(env) {
                 cache.delete(key);
                 return invalidToken;
             }
+            if (response.status >= 400)
+                logProtocolRefusal(response.status, payload, header(req, 'mcp-protocol-version'), body);
             const out = {};
             response.headers.forEach((value, name) => {
                 out[name] = value;
