@@ -3,7 +3,7 @@ import { basename } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { z } from 'zod';
 import { markdownToHtml, escapeHtml, IMAGE_EXT, VIDEO_EXT } from '../markdown.js';
-import { assertLocalFiles, ClokioApiError, ClokioConfig, request, requestUpload } from '../client.js';
+import { appUrlOf, assertLocalFiles, ClokioApiError, ClokioConfig, request, requestUpload } from '../client.js';
 import { idAliasShape, registerTool, withIdAlias } from './helpers.js';
 import {
   asAttachmentArray,
@@ -1192,7 +1192,7 @@ export function registerTaskTools(server: McpServer, config: ClokioConfig): void
       return compactAssignees(
         args.id,
         await request<any>(cfg, `/tasks/${args.id}/assignees`, { method: 'PATCH', body }),
-        cfg.baseUrl,
+        appUrlOf(cfg),
       );
     }),
   });

@@ -2,7 +2,7 @@ import { basename } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { z } from 'zod';
 import { markdownToHtml, escapeHtml, IMAGE_EXT, VIDEO_EXT } from '../markdown.js';
-import { assertLocalFiles, ClokioApiError, request, requestUpload } from '../client.js';
+import { appUrlOf, assertLocalFiles, ClokioApiError, request, requestUpload } from '../client.js';
 import { idAliasShape, registerTool, withIdAlias } from './helpers.js';
 import { asAttachmentArray, downloadAttachment, downloadTaskMedia, inlineMediaRows, safeAttachmentName, stampIsLatest, } from '../attachments.js';
 /** See employees.ts - the same stable-identifier rule applies to task filters. */
@@ -1065,7 +1065,7 @@ export function registerTaskTools(server, config) {
             const actor = args.actor_employee_code ?? cfg.defaultActor;
             if (actor)
                 body.actor_employee_code = actor;
-            return compactAssignees(args.id, await request(cfg, `/tasks/${args.id}/assignees`, { method: 'PATCH', body }), cfg.baseUrl);
+            return compactAssignees(args.id, await request(cfg, `/tasks/${args.id}/assignees`, { method: 'PATCH', body }), appUrlOf(cfg));
         }),
     });
     registerTool(server, config, {
