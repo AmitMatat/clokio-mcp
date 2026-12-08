@@ -23,7 +23,7 @@ with OAuth for MCP and `GET /api/mcp/session` (branch `feature/remote-mcp`); std
   JSON-RPC error; its fetches are aborted).
 - Downloads in HTTP mode read at most 25 MB of a file (a larger one is described with a link to open it in
   Clokio, never buffered), and extract PDF text only under 10 MB.
-- Employee level: task and document tools on `/api/employee` plus tickets, CRM and to-dos on `/api/v1`
+- Employee level: task and document tools, and the person's own timer (0.46.1), on `/api/employee` plus tickets, CRM and to-dos on `/api/v1`
   (without the ticket tools that also need `tasks:*`). Organization level: the toolsets the connection's
   scopes reach; those three ticket tools only when the scopes include a `tasks:*` scope.
 - `@modelcontextprotocol/sdk` floor raised to `^1.25.0` (the first with `webStandardStreamableHttp.js`);

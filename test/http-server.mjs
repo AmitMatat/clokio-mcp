@@ -230,6 +230,13 @@ try {
     check(`employee tools/list has ${name}`, emp.has(name), true);
   }
   check('employee: no upload tool (HTTP mode)', emp.has('clokio_upload_task_attachment'), false);
+  // The person's own timer (0.46.1), on /api/employee at employee level too.
+  check('employee: the four timer tools', ['clokio_start_timer', 'clokio_stop_timer', 'clokio_stop_all_timers', 'clokio_get_active_timer'].filter((n) => !emp.has(n)), []);
+  apiHits.length = 0;
+  const timer = await post(T.employee, 'tools/call', { name: 'clokio_get_active_timer', arguments: {} });
+  check('employee timer call: 200, not an error', [timer.status, Boolean(timer.json?.result?.isError)], [200, false]);
+  const timerHit = apiHits.find((x) => x.path.includes('/timer'));
+  check('timer tool hits /api/employee/timer/active with the bearer', [timerHit?.path, timerHit?.token === T.employee, timerHit?.employeeKey], ['/api/employee/timer/active', true, null]);
   check('employee: no org-only toolsets', ['clokio_list_employees', 'clokio_attendance_daily', 'clokio_list_invoices', 'clokio_list_forms'].filter((n) => emp.has(n)), []);
 
   apiHits.length = 0;
