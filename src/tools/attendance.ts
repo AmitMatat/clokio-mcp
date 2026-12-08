@@ -269,6 +269,157 @@ export function shortEntryWarning(entry: any): string | null {
     : null;
 }
 
+/**
+ * The texts the time tools share. Employee mode (CLOKIO_EMPLOYEE_KEY) acts as
+ * the key's own employee and has no scopes, so it says so instead.
+ */
+function timeTexts(employee: boolean) {
+  const actingPersonOrg =
+    "The time is ALWAYS recorded for the API key's ACTING person (its \"acts as\" employee, else the person who issued it), " +
+    'never for anyone else; there is no way to log time for another employee. ' +
+    'Needs the time_entries:write scope: Full access includes it; a key with chosen permissions must list it.';
+  const actingPersonEmployee =
+    "The time is ALWAYS the key's own employee's, never anyone else's; there is no way to log time for another employee. " +
+    'Refused (403) when that person may not use the timer, and (404) when Time Tracking is off for the organisation ' +
+    '(a Clokio server older than 2026-12-08 also answers 404: it has no timer routes for employee keys).';
+  const ENTRY_LINE_NOTE =
+    "The answer is the API's object with entry_line first: the entry in one line, LOCAL HH:MM and the person's zone " +
+    '(UTC on a server older than task #5808).';
+  const taskRule =
+    'The task must be one that person can view in your organisation, on an active project; a board another organisation ' +
+    'shared with you is refused (404).';
+  const targetRule =
+    'WHAT THE TIME IS ON, like the web Timer page (both optional): task_id, project_id, both, or neither. ' +
+    'Neither = a personal entry with no project (not billable). project_id alone = on that project with no task. ' +
+    "Both = the task decides and project_id must be the task's own project (refused otherwise). " +
+    "A project must be an active project of your organisation (clokio_list_projects). Entries hold no client: to log time for a client, use one of the client's projects. " +
+    taskRule;
+  return {
+    ENTRY_LINE_NOTE,
+    targetRule,
+    actingPerson: employee ? actingPersonEmployee : actingPersonOrg,
+    who: employee ? "the key's own employee" : "the API key's ACTING person",
+    writeScope: employee ? '' : 'Needs time_entries:write (Full access, or listed on the key).',
+    readScope: employee ? '' : 'Needs time_entries:read.',
+  };
+}
+
+/**
+ * The running-timer tools: start, stop, stop all, active. Registered with the
+ * attendance toolset (an organisation key, /api/v1) and in employee mode
+ * (CLOKIO_EMPLOYEE_KEY, /api/employee, which serves the same four routes
+ * since the backend's 2026-12-08 change). The paths are relative, so the
+ * client's base path picks the surface.
+ */
+export function registerTimerTools(server: McpServer, config: ClokioConfig, opts: { employee?: boolean } = {}): void {
+  const { ENTRY_LINE_NOTE, actingPerson, targetRule, who, writeScope, readScope } = timeTexts(opts.employee === true);
+
+  registerTool(server, config, {
+    name: 'clokio_start_timer',
+    description:
+      'Start a running timer on a task, a project, or neither (a personal timer). ' + actingPerson + ' ' + targetRule + ' ' +
+      'If a timer is already running the call is refused (409) and the running entry is returned; ' +
+      'pass force: true to stop that timer and start this one (the answer then names the stopped entry under stopped_first, ' +
+      'with a warning when it lasted under a minute). ' +
+      'When the organisation lets people run several timers at once (up to 4, one per task; timers with no task count as one task), ' +
+      'a start is refused with TIMER_LIMIT (409) at the limit and TIMER_ON_TASK (409) on a task that already has a timer, ' +
+      'and force is refused (422 FORCE_NEEDS_ENTRY): to switch, send replace_entry_id with the timer to stop. ' +
+      'The answer then lists what was stopped under stopped_entries. The description defaults to the task title (empty without a task). ' +
+      'clokio_stop_timer stops a timer; the web Timer page asks for a project and a description before its own Stop, ' +
+      'so give a personal timer a description (and stop it here) if the person may stop it on the web. ' +
+      ENTRY_LINE_NOTE,
+    schema: {
+      task_id: z.number().int().positive().optional().describe('Optional. The task the timer is on'),
+      project_id: z.number().int().positive().optional()
+        .describe("Optional. A project of your organisation; with task_id it must be the task's project"),
+      description: z.string().max(255).optional(),
+      force: z.boolean().optional().describe('Stop a running timer first instead of being refused'),
+      replace_entry_id: z.number().int().positive().optional()
+        .describe('Stop this running timer and start the new one (switch). force is refused when the organization runs several timers at once.'),
+    },
+    mutates: true,
+    handler: async (args, cfg) => {
+      try {
+        return withStoppedFirst(
+          await request<any>(cfg, '/timer/start', {
+            method: 'POST',
+            body: {
+              task_id: args.task_id,
+              project_id: args.project_id,
+              description: args.description,
+              force: args.force,
+              replace_entry_id: args.replace_entry_id,
+            },
+          }),
+        );
+      } catch (e) {
+        // The 409 carries the blocking timer(s): name them in the same one-line form.
+        // data.active_entry (one timer, setting off), data.entry (TIMER_ON_TASK), data.running (TIMER_LIMIT, a list).
+        const d = e instanceof ClokioApiError ? (e.body as any)?.data : undefined;
+        const blocking: any[] = [d?.active_entry, d?.entry, ...(Array.isArray(d?.running) ? d.running : [])]
+          .filter((x) => x && typeof x === 'object');
+        if (e instanceof ClokioApiError && blocking.length > 0) {
+          throw new ClokioApiError(e.status, `${e.message} Running: ${blocking.map((x) => timeEntryLine(x)).join(' | ')}`, e.body);
+        }
+        throw e;
+      }
+    },
+  });
+
+  registerTool(server, config, {
+    name: 'clokio_stop_timer',
+    description:
+      `Stop a running timer of ${who} (never anyone else's) and return the entry with its hours. ` +
+      'With one timer running it stops that one. When several run (the organisation allows it), pass entry_id (from clokio_get_active_timer entries) ' +
+      'or the call is refused (422 ENTRY_ID_REQUIRED) and nothing stops; clokio_stop_all_timers stops them all. ' +
+      'Refused (409) when nothing is running and no entry_id was sent; an entry_id that is not one of the person\'s running timers (another person\'s, unknown or already stopped) is a 404 ENTRY_NOT_FOUND and nothing stops. ' + writeScope + ' ' +
+      'Short entries are kept (as on the web and mobile); one under a minute gets a warning field naming clokio_delete_time_entry. ' +
+      ENTRY_LINE_NOTE,
+    schema: {
+      entry_id: z.number().int().positive().optional()
+        .describe('The running timer to stop. Required when several timers run; optional with one'),
+    },
+    mutates: true,
+    handler: async (args, cfg) => {
+      const res = await request<any>(cfg, '/timer/stop', {
+        method: 'POST',
+        body: args.entry_id === undefined ? undefined : { entry_id: args.entry_id },
+      });
+      return withShortEntryWarning(withEntryLine(res));
+    },
+  });
+
+  registerTool(server, config, {
+    name: 'clokio_stop_all_timers',
+    description:
+      `Stop EVERY running timer of ${who} (never anyone else's), oldest first, and return them in entries ` +
+      '(an empty list when none ran: never refused for having none). ' + writeScope + ' ' +
+      'The answer also has an entry_lines array, parallel to entries (one-line summaries). Needs a backend with POST timer/stop-all; an older server answers 404.',
+    schema: {},
+    mutates: true,
+    handler: async (_args, cfg) => {
+      const res = await request<any>(cfg, '/timer/stop-all', { method: 'POST' });
+      const entries = Array.isArray(res?.entries) ? res.entries : null;
+      if (!entries) return res;
+      return { ...res, entry_lines: entries.map((e: any) => timeEntryLine(e)) };
+    },
+  });
+
+  registerTool(server, config, {
+    name: 'clokio_get_active_timer',
+    description:
+      `Every timer running for ${who}: entries lists every running timer, oldest first, and entry is the newest one ` +
+      '(null when none runs); entry_lines has a one-line summary per entry of entries, in the same order. ' + readScope + ' ' +
+      ENTRY_LINE_NOTE,
+    schema: {},
+    handler: async (_args, cfg) => {
+      const res = withEntryLine(await request<any>(cfg, '/timer/active'));
+      if (!Array.isArray(res?.entries)) return res;
+      return { ...res, entry_lines: res.entries.map((e: any) => timeEntryLine(e)) };
+    },
+  });
+}
+
 /** Attendance reads + clock/break writes, plus time entries and leave. */
 export function registerAttendanceTools(server: McpServer, config: ClokioConfig): void {
   registerTool(server, config, {
@@ -477,22 +628,7 @@ export function registerAttendanceTools(server: McpServer, config: ClokioConfig)
   // person's: none of these tools takes an employee, and the server refuses
   // one in the body. Scope time_entries:write: Full access, or ticked on a
   // key with chosen permissions.
-  const ENTRY_LINE_NOTE =
-    "The answer is the API's object with entry_line first: the entry in one line, LOCAL HH:MM and the person's zone " +
-    '(UTC on a server older than task #5808).';
-  const actingPerson =
-    "The time is ALWAYS recorded for the API key's ACTING person (its \"acts as\" employee, else the person who issued it), " +
-    'never for anyone else; there is no way to log time for another employee. ' +
-    'Needs the time_entries:write scope: Full access includes it; a key with chosen permissions must list it.';
-  const taskRule =
-    'The task must be one that person can view in your organisation, on an active project; a board another organisation ' +
-    'shared with you is refused (404).';
-  const targetRule =
-    'WHAT THE TIME IS ON, like the web Timer page (both optional): task_id, project_id, both, or neither. ' +
-    'Neither = a personal entry with no project (not billable). project_id alone = on that project with no task. ' +
-    "Both = the task decides and project_id must be the task's own project (refused otherwise). " +
-    "A project must be an active project of your organisation (clokio_list_projects). Entries hold no client: to log time for a client, use one of the client's projects. " +
-    taskRule;
+  const { ENTRY_LINE_NOTE, actingPerson, targetRule } = timeTexts(false);
 
   registerTool(server, config, {
     name: 'clokio_log_time',
@@ -544,110 +680,7 @@ export function registerAttendanceTools(server: McpServer, config: ClokioConfig)
     },
   });
 
-  registerTool(server, config, {
-    name: 'clokio_start_timer',
-    description:
-      'Start a running timer on a task, a project, or neither (a personal timer). ' + actingPerson + ' ' + targetRule + ' ' +
-      'If a timer is already running the call is refused (409) and the running entry is returned; ' +
-      'pass force: true to stop that timer and start this one (the answer then names the stopped entry under stopped_first, ' +
-      'with a warning when it lasted under a minute). ' +
-      'When the organisation lets people run several timers at once (up to 4, one per task; timers with no task count as one task), ' +
-      'a start is refused with TIMER_LIMIT (409) at the limit and TIMER_ON_TASK (409) on a task that already has a timer, ' +
-      'and force is refused (422 FORCE_NEEDS_ENTRY): to switch, send replace_entry_id with the timer to stop. ' +
-      'The answer then lists what was stopped under stopped_entries. The description defaults to the task title (empty without a task). ' +
-      'clokio_stop_timer stops a timer; the web Timer page asks for a project and a description before its own Stop, ' +
-      'so give a personal timer a description (and stop it here) if the person may stop it on the web. ' +
-      ENTRY_LINE_NOTE,
-    schema: {
-      task_id: z.number().int().positive().optional().describe('Optional. The task the timer is on'),
-      project_id: z.number().int().positive().optional()
-        .describe("Optional. A project of your organisation; with task_id it must be the task's project"),
-      description: z.string().max(255).optional(),
-      force: z.boolean().optional().describe('Stop a running timer first instead of being refused'),
-      replace_entry_id: z.number().int().positive().optional()
-        .describe('Stop this running timer and start the new one (switch). force is refused when the organization runs several timers at once.'),
-    },
-    mutates: true,
-    handler: async (args, cfg) => {
-      try {
-        return withStoppedFirst(
-          await request<any>(cfg, '/timer/start', {
-            method: 'POST',
-            body: {
-              task_id: args.task_id,
-              project_id: args.project_id,
-              description: args.description,
-              force: args.force,
-              replace_entry_id: args.replace_entry_id,
-            },
-          }),
-        );
-      } catch (e) {
-        // The 409 carries the blocking timer(s): name them in the same one-line form.
-        // data.active_entry (one timer, setting off), data.entry (TIMER_ON_TASK), data.running (TIMER_LIMIT, a list).
-        const d = e instanceof ClokioApiError ? (e.body as any)?.data : undefined;
-        const blocking: any[] = [d?.active_entry, d?.entry, ...(Array.isArray(d?.running) ? d.running : [])]
-          .filter((x) => x && typeof x === 'object');
-        if (e instanceof ClokioApiError && blocking.length > 0) {
-          throw new ClokioApiError(e.status, `${e.message} Running: ${blocking.map((x) => timeEntryLine(x)).join(' | ')}`, e.body);
-        }
-        throw e;
-      }
-    },
-  });
-
-  registerTool(server, config, {
-    name: 'clokio_stop_timer',
-    description:
-      "Stop a running timer of the API key's ACTING person (never anyone else's) and return the entry with its hours. " +
-      'With one timer running it stops that one. When several run (the organisation allows it), pass entry_id (from clokio_get_active_timer entries) ' +
-      'or the call is refused (422 ENTRY_ID_REQUIRED) and nothing stops; clokio_stop_all_timers stops them all. ' +
-      'Refused (409) when nothing is running and no entry_id was sent; an entry_id that is not one of the person\'s running timers (another person\'s, unknown or already stopped) is a 404 ENTRY_NOT_FOUND and nothing stops. Needs time_entries:write (Full access, or listed on the key). ' +
-      'Short entries are kept (as on the web and mobile); one under a minute gets a warning field naming clokio_delete_time_entry. ' +
-      ENTRY_LINE_NOTE,
-    schema: {
-      entry_id: z.number().int().positive().optional()
-        .describe('The running timer to stop. Required when several timers run; optional with one'),
-    },
-    mutates: true,
-    handler: async (args, cfg) => {
-      const res = await request<any>(cfg, '/timer/stop', {
-        method: 'POST',
-        body: args.entry_id === undefined ? undefined : { entry_id: args.entry_id },
-      });
-      return withShortEntryWarning(withEntryLine(res));
-    },
-  });
-
-  registerTool(server, config, {
-    name: 'clokio_stop_all_timers',
-    description:
-      "Stop EVERY running timer of the API key's ACTING person (never anyone else's), oldest first, and return them in entries " +
-      '(an empty list when none ran: never refused for having none). Needs time_entries:write (Full access, or listed on the key). ' +
-      'The answer also has an entry_lines array, parallel to entries (one-line summaries). Needs a backend with POST /api/v1/timer/stop-all; an older server answers 404.',
-    schema: {},
-    mutates: true,
-    handler: async (_args, cfg) => {
-      const res = await request<any>(cfg, '/timer/stop-all', { method: 'POST' });
-      const entries = Array.isArray(res?.entries) ? res.entries : null;
-      if (!entries) return res;
-      return { ...res, entry_lines: entries.map((e: any) => timeEntryLine(e)) };
-    },
-  });
-
-  registerTool(server, config, {
-    name: 'clokio_get_active_timer',
-    description:
-      "Every timer running for the API key's ACTING person: entries lists every running timer, oldest first, and entry is the newest one " +
-      '(null when none runs); entry_lines has a one-line summary per entry of entries, in the same order. Needs time_entries:read. ' +
-      ENTRY_LINE_NOTE,
-    schema: {},
-    handler: async (_args, cfg) => {
-      const res = withEntryLine(await request<any>(cfg, '/timer/active'));
-      if (!Array.isArray(res?.entries)) return res;
-      return { ...res, entry_lines: res.entries.map((e: any) => timeEntryLine(e)) };
-    },
-  });
+  registerTimerTools(server, config);
 
   registerTool(server, config, {
     name: 'clokio_update_time_entry',

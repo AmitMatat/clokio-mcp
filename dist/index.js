@@ -20,7 +20,7 @@ import { registerTaskTools } from './tools/tasks.js';
 import { registerProjectTools } from './tools/projects.js';
 import { registerInvoiceTools } from './tools/invoices.js';
 import { registerEmployeeTools } from './tools/employees.js';
-import { registerAttendanceTools } from './tools/attendance.js';
+import { registerAttendanceTools, registerTimerTools } from './tools/attendance.js';
 import { registerDocTools } from './tools/docs.js';
 import { registerEmployeeIdentityTools, registerEmployeeModeTools } from './tools/employee.js';
 import { registerTicketTools } from './tools/tickets.js';
@@ -110,8 +110,12 @@ async function main() {
                 ' The key itself was not refused; try again once Clokio answers.');
         }
         registerEmployeeIdentityTools(server, config);
-        if (employeeToolsets.has('tasks'))
+        if (employeeToolsets.has('tasks')) {
             registerEmployeeModeTools(server, config);
+            // The person's own timer (start, stop, stop all, active), on
+            // /api/employee since the backend's 2026-12-08 change.
+            registerTimerTools(server, config, { employee: true });
+        }
         if (employeeToolsets.has('docs'))
             registerDocTools(server, config);
         await server.connect(new StdioServerTransport());

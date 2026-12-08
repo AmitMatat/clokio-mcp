@@ -65,7 +65,9 @@ Set exactly one of `CLOKIO_API_KEY` / `CLOKIO_EMPLOYEE_KEY`. In employee mode th
 talks to `/api/employee` with `X-Employee-Key`, announces who it is acting as at startup
 (`acting as Anil Pujara (00081)`), and fails there if the key is revoked or expired. It
 registers only what that surface allows: your assigned-task queue, reading and creating
-tasks where you may, updating, commenting, attachments, logging time, and the whole Docs
+tasks where you may, updating, commenting, attachments, logging time, your own timer
+(`clokio_start_timer`, `clokio_stop_timer`, `clokio_stop_all_timers`, `clokio_get_active_timer`,
+0.46.1, with the `tasks` toolset; needs a Clokio server from 2026-12-08), and the whole Docs
 module. Nothing takes an `employee_code` to credit a writer: the key is the identity, and a
 `403` from Clokio means you may not do that in that project. Files in a comment
 (`clokio_add_task_comment` with `file_paths`) need only comment rights, as on the web; the
@@ -194,6 +196,10 @@ answer 404).
 `/api/v1/timer/*`. The time is **always the key's acting person's** (its
 "acts as" employee, else the person who issued it); no tool takes an
 employee and the server refuses one.
+
+In employee mode (0.46.1) the four timer tools call `/api/employee/timer/*` for the key's own
+employee, with the same answers and refusals and no scopes; manual entries there are
+`clokio_log_time` (`/api/employee/tasks/{id}/time`).
 
 - **Scopes:** `time_entries:write` for the three writes, `time_entries:read`
   for the running timers (one or several). `time_entries:write` is part of Full access;

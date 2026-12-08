@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.46.1
+
+Timers in employee mode (an employee's request, 2026-12-08). **Backend dependency:** the Clokio
+backend with `GET /api/employee/timer/active` and `POST /api/employee/timer/start|stop|stop-all`
+(branch `feature/employee-key-timer`); an older server answers 404 on those tools.
+
+- With `CLOKIO_EMPLOYEE_KEY` and the `tasks` toolset, `clokio_start_timer`, `clokio_stop_timer`,
+  `clokio_stop_all_timers` and `clokio_get_active_timer` are offered. They are the attendance
+  toolset's tools (`registerTimerTools()` in `src/tools/attendance.ts`), on the employee surface:
+  the key's own employee, no scopes; the descriptions say so.
+- Test: `test/employee-timer.mjs`.
+
 ## 0.46.0
 
 Several running timers. **Backend dependency:** the Clokio backend with `feature/parallel-timers`
