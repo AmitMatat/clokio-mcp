@@ -29,9 +29,13 @@ export function assertLocalFiles(config) {
         throw new Error(LOCAL_FILES_UNAVAILABLE);
     }
 }
-/** Report a 401 to the config's onUnauthorized hook (HTTP mode). */
-function noteStatus(config, status) {
-    if (status === 401)
+/** True when a Clokio answer says the bearer itself is refused. */
+export function isTokenRefusal(res) {
+    return res.status === 401 && /\binvalid_token\b/i.test(res.headers.get('www-authenticate') ?? '');
+}
+/** Report a token refusal to the config's onUnauthorized hook (HTTP mode). */
+function noteStatus(config, res) {
+    if (isTokenRefusal(res))
         config.onUnauthorized?.();
 }
 export function loadConfig() {
@@ -204,7 +208,7 @@ export async function requestRawBytes(config, path, query) {
     }
     if (!res.ok) {
         if (!fromStorage)
-            noteStatus(config, res.status);
+            noteStatus(config, res);
         const text = await res.text();
         let message = `Clokio API returned HTTP ${res.status}`;
         try {
@@ -300,7 +304,7 @@ export async function requestRaw(config, path, fileName) {
     }
     if (!res.ok) {
         if (!fromStorage)
-            noteStatus(config, res.status);
+            noteStatus(config, res);
         const text = await res.text();
         let message = `Clokio API returned HTTP ${res.status}`;
         try {
@@ -460,7 +464,7 @@ function applyQuery(url, query) {
     }
 }
 async function parseEnvelope(config, res) {
-    noteStatus(config, res.status);
+    noteStatus(config, res);
     const text = await res.text();
     let parsed = undefined;
     if (text) {

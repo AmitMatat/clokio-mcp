@@ -9,9 +9,12 @@
  * which tools a FRESH McpServer registers for that one request. Stateless:
  * no MCP session id, nothing kept between requests but that cache.
  *
- * A 401 from Clokio, on the session call or on any API call a tool makes,
- * is answered as HTTP 401 with WWW-Authenticate resource_metadata, so the
- * client refreshes its token. It is never a tool error text. To keep that
+ * A refused token is answered as HTTP 401 with WWW-Authenticate
+ * resource_metadata, so the client refreshes it: any 401 of the session call,
+ * and a 401 of an API call a tool makes when its WWW-Authenticate names
+ * `invalid_token` (Clokio's mark on an auth-layer refusal of a bearer). Any
+ * other 401 (a wrong clock-in PIN) is a business answer and reaches the tool
+ * as error text, with the session cache kept. To keep that
  * possible after a tool has run, the transport answers in JSON mode
  * (enableJsonResponse): nothing is sent until every response is ready, and the
  * Web Standard transport hands the Response back to us before it is written.
@@ -163,7 +166,7 @@ async function fetchSession(env: HttpEnv, token: string, clientIp: string | unde
       signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
     });
   } catch (e) {
-    return { kind: 'error', message: `Could not reach Clokio: ${(e as Error).message}` };
+    return { kind: 'error', message: `Could not reach Clokio: ${errorTag(e)}` };
   }
   if (res.status === 401) return { kind: 'unauthorized' };
   if (!res.ok) return { kind: 'error', message: `Clokio answered the session check with HTTP ${res.status}` };
@@ -227,36 +230,61 @@ function logSessionRefused(): void {
   );
 }
 
-const MISSES_PER_MINUTE = 60;
+/**
+ * What an error log line may say about a failure: its name and, for a network
+ * failure, the cause's code (ECONNREFUSED, UND_ERR_CONNECT_TIMEOUT). Never the
+ * message, which for fetch can carry the URL and for others any value.
+ */
+export function errorTag(e: unknown): string {
+  const name = (e as Error)?.name || 'Error';
+  const code = (e as { cause?: { code?: unknown } })?.cause?.code;
+  return typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? `${name} (${code})` : name;
+}
+
+/** Session-check misses per token (sha256) a minute. */
+export const MISSES_PER_TOKEN = 10;
+/** Session-check misses per client IP a minute: every Claude user shares a few Anthropic addresses. */
+export const MISSES_PER_IP = 600;
 const MISS_WINDOW_MS = 60_000;
 const MISS_LIMITER_MAX = 10_000;
 
 /**
- * Session-cache misses per client IP (X-Real-IP, see clientIpOf): 60 a
- * minute, in fixed one-minute windows. Over the limit the request is 429 and
- * Clokio is not asked. At most MISS_LIMITER_MAX IPs are tracked; the oldest
- * window is evicted first, so the map cannot grow without bound.
+ * Session-cache misses per key, in fixed one-minute windows. Two are used
+ * (createHttpHandler): per sha256(token), 10 a minute, so one bad or
+ * replayed token cannot hammer Clokio; and per client IP (X-Real-IP, see
+ * clientIpOf), 600 a minute, sized for Anthropic's shared egress. A miss is
+ * allowed only when BOTH have room (wait() on both, then hit() on both);
+ * over either the request is 429 and Clokio is not asked. At most
+ * MISS_LIMITER_MAX keys are tracked per limiter; the oldest window is evicted
+ * first, so neither map can grow without bound.
  */
 export class MissLimiter {
   private windows = new Map<string, { start: number; count: number }>();
 
   constructor(
-    private readonly limit = MISSES_PER_MINUTE,
+    private readonly limit = MISSES_PER_IP,
     private readonly windowMs = MISS_WINDOW_MS,
     private readonly max = MISS_LIMITER_MAX
   ) {}
 
+  /** 0 when a miss would be allowed, else the seconds to wait. Counts nothing. */
+  wait(key: string, now = Date.now()): number {
+    const w = this.windows.get(key);
+    if (!w || now - w.start >= this.windowMs || w.count < this.limit) return 0;
+    return Math.max(1, Math.ceil((w.start + this.windowMs - now) / 1000));
+  }
+
   /** 0 when the miss is allowed (and counted), else the seconds to wait. */
-  hit(ip: string, now = Date.now()): number {
-    let w = this.windows.get(ip);
+  hit(key: string, now = Date.now()): number {
+    let w = this.windows.get(key);
     if (!w || now - w.start >= this.windowMs) {
-      this.windows.delete(ip);
+      this.windows.delete(key);
       while (this.windows.size >= this.max) {
         const oldest = this.windows.keys().next().value as string;
         this.windows.delete(oldest);
       }
       w = { start: now, count: 0 };
-      this.windows.set(ip, w);
+      this.windows.set(key, w);
     }
     if (w.count >= this.limit) return Math.max(1, Math.ceil((w.start + this.windowMs - now) / 1000));
     w.count++;
@@ -391,7 +419,8 @@ const FORWARDED_HEADERS = ['accept', 'content-type', 'mcp-protocol-version'];
 
 export function createHttpHandler(env: HttpEnv) {
   const cache = new SessionCache();
-  const misses = new MissLimiter();
+  const tokenMisses = new MissLimiter(MISSES_PER_TOKEN);
+  const ipMisses = new MissLimiter(MISSES_PER_IP);
   const resourceMetadata = `resource_metadata="${metadataUrl(env)}"`;
   const metadata = {
     resource: resourceUrl(env),
@@ -436,9 +465,14 @@ export function createHttpHandler(env: HttpEnv) {
 
     let session = cache.get(key);
     if (!session) {
-      // A cache miss costs a call to Clokio: limited per client IP.
-      const wait = misses.hit(clientIp ?? 'unknown');
+      // A cache miss costs a call to Clokio: limited per token AND per
+      // client IP. Both are asked before either counts, so a refusal by one
+      // spends nothing of the other.
+      const ipKey = clientIp ?? 'unknown';
+      const wait = Math.max(tokenMisses.wait(key), ipMisses.wait(ipKey));
       if (wait) return jsonRpcError(res, 429, 'Too many requests. Try again shortly.', { 'Retry-After': String(wait) });
+      tokenMisses.hit(key);
+      ipMisses.hit(ipKey);
 
       const answer = await fetchSession(env, token, clientIp);
       if (answer.kind === 'unauthorized') {
@@ -480,8 +514,10 @@ export function createHttpHandler(env: HttpEnv) {
       );
       const payload = Buffer.from(await response.arrayBuffer());
 
-      // Any 401 from Clokio during this request: the token is no longer
-      // good. Answer HTTP 401 (the client refreshes), never the tool result.
+      // Clokio refused the token during this request (a 401 marked
+      // invalid_token, client.ts isTokenRefusal): it is no longer good.
+      // Answer HTTP 401 (the client refreshes), never the tool result. A
+      // business 401 (a wrong PIN) never sets this and stays a tool error.
       // The whole JSON-RPC answer is discarded, so a write that already
       // succeeded earlier in this request (a batch, or a tool that wrote
       // before a later call was refused) is not reported; the client may
@@ -535,8 +571,9 @@ export async function startHttpServer(env: HttpEnv): Promise<Server> {
   const handle = createHttpHandler(env);
   const server = createServer((req, res) => {
     handle(req, res).catch((e) => {
-      // The message only: never the request, its headers or its token.
-      process.stderr.write(`clokio-mcp: request failed: ${(e as Error).message}\n`);
+      // The error's name and code only: never its message, the request, its
+      // headers or its token.
+      process.stderr.write(`clokio-mcp: request failed: ${errorTag(e)}\n`);
       if (!res.headersSent) jsonRpcError(res, 500, 'Internal server error.');
       else res.end();
     });

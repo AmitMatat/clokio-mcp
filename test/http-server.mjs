@@ -24,7 +24,8 @@
 // - B4 WWW-Authenticate removed from the 401: every 401 check sees null.
 // Fix round 1 (also on dist/http.js):
 // - B5 the misses.hit() check removed: the 61st miss is 401, not 429, and
-//   makes a 61st session call.
+//   makes a 61st session call. (Superseded by B11-B13: the limiter is now
+//   per token and per IP.)
 // - B6 clientIpOf takes CF-Connecting-IP before X-Real-IP: the forged-CF
 //   checks see 198.51.100.66.
 // - B7 the body read before the bearer check: "no bearer + big body" sees 413.
@@ -33,6 +34,17 @@
 // - B9 the refusal log's once-a-minute guard removed: the log check sees 2.
 // - B10 req.destroy() instead of discardRest() on 413: fetch fails with
 //   ECONNRESET instead of receiving the 413.
+// Final review fixes (2026-12-08, on dist/, each alone, restored):
+// - B11 the token limiter's wait() dropped from the miss check (IP only):
+//   "11th miss of one token: 429" sees [401, false] and an 11th session call.
+// - B12 the token limiter keyed on the client IP instead of the token hash:
+//   "another token from the same IP is fine" sees [429, 0].
+// - B13 the IP limiter's wait() dropped: "601st miss from one IP: 429" sees
+//   401.
+// - B14 isTokenRefusal() back to `res.status === 401` (client.js): the
+//   business-401 checks see HTTP 401 and a second session call.
+// - B15 errorTag() returning the message: "a fetch failure logs no message"
+//   sees the URL in stderr.
 //
 // Needs a build first (spawns dist/index.js). Run: node test/http-server.mjs
 import { createServer } from 'node:http';
@@ -41,7 +53,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checker } from './support/harness.mjs';
-import { clientIpOf, loadHttpEnv, resourceUrl, compareVersions, MissLimiter } from '../dist/http.js';
+import { clientIpOf, loadHttpEnv, resourceUrl, compareVersions, MissLimiter, errorTag } from '../dist/http.js';
 
 const { check, has, done } = checker();
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -53,6 +65,7 @@ const T = {
   full: `tokFULL${rnd()}`,
   expired: `tokEXP${rnd()}`,
   mid: `tokMID${rnd()}`,
+  pin: `tokPIN${rnd()}`,
 };
 const SECRET = `sec${rnd()}`;
 const PUBLIC = 'https://mcp.example.test';
@@ -96,15 +109,17 @@ const fake = createServer((req, res) => {
     if (u.pathname === '/api/mcp/session') {
       sessionHits.push(hit);
       if (hit.secret !== SECRET || hit.apiKey || hit.employeeKey) return refuse();
-      if (tok === T.employee || tok === T.mid) return send(200, session('employee', ACTING));
+      if (tok === T.employee || tok === T.mid || tok === T.pin) return send(200, session('employee', ACTING));
       if (tok === T.org) return send(200, session('organization', ['tasks:read', 'projects:read'], '9.9.9'));
       if (tok === T.full) return send(200, session('organization', ['full']));
       return refuse();
     }
     apiHits.push(hit);
-    // The mid-request 401: the session said yes a moment ago, the API now says no.
-    // No WWW-Authenticate here on purpose: the MCP must add its own.
-    if (tok === T.mid) return send(401, { status: 'error', message: 'Invalid or expired access token.' });
+    // The mid-request 401: the session said yes a moment ago, the API now
+    // refuses the token, with Clokio's invalid_token mark.
+    if (tok === T.mid) return refuse();
+    // A business 401 (a wrong clock-in PIN): no WWW-Authenticate.
+    if (tok === T.pin) return send(401, { status: 'error', message: 'Invalid PIN for the given employee_code.' });
     if (u.pathname.endsWith('/tasks/7')) return send(200, { status: 'success', message: 'ok', data: { id: 7, title: 'A task' } });
     return send(200, { status: 'success', message: 'ok', data: [] });
   });
@@ -241,24 +256,40 @@ try {
   await post(T.employee, 'tools/call', { name: 'clokio_get_task', arguments: { id: 7 } }, { 'X-Real-IP': '198.51.100.4', 'CF-Connecting-IP': '198.51.100.66', 'X-Forwarded-For': '192.0.2.77' });
   check('X-Real-IP forwarded, CF / XFF ignored', apiHits[0]?.ip, '198.51.100.4');
 
-  // -- session-miss limiter (60 per minute per client IP) ------------------------
-  // An expired token misses the cache on every request, so each one is a miss.
-  const before = sessionsFor(T.expired);
-  const flood = { 'X-Real-IP': '198.51.100.200' };
-  const statuses = [];
-  for (let i = 0; i < 60; i++) statuses.push((await post(T.expired, 'tools/list', {}, flood)).status);
-  check('60 misses from one IP: all asked Clokio (401)', [statuses.every((x) => x === 401), sessionsFor(T.expired) - before], [true, 60]);
-  const r61 = await fetch(`${mcp}/mcp`, {
+  // -- session-miss limiter (10 per minute per token, 600 per minute per IP) ----
+  // A refused token misses the cache on every request, so each one is a miss.
+  const rawPost = (token, ip) => fetch(`${mcp}/mcp`, {
     method: 'POST',
-    headers: { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json', Authorization: `Bearer ${T.expired}`, ...flood },
+    headers: { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'X-Real-IP': ip },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
   });
-  check('61st miss: 429 with Retry-After', [r61.status, Number(r61.headers.get('retry-after')) > 0], [429, true]);
-  check('61st miss: no session call', sessionsFor(T.expired) - before, 60);
-  const other = await post(T.expired, 'tools/list', {}, { 'X-Real-IP': '198.51.100.201' });
-  check('a different IP is unaffected', [other.status, sessionsFor(T.expired) - before], [401, 61]);
-  const cached = await post(T.employee, 'tools/list', {}, flood);
-  check('a cache hit from the limited IP still works', cached.status, 200);
+  // T.expired was already asked twice above (from 203.0.113.9), a fresh window is not assumed: use a token of its own.
+  const flooder = `tokFLOOD${rnd()}`;
+  const floodIp = '198.51.100.200';
+  const statuses = [];
+  for (let i = 0; i < 10; i++) statuses.push((await rawPost(flooder, floodIp)).status);
+  check('10 misses of one token: all asked Clokio (401)', [statuses.every((x) => x === 401), sessionsFor(flooder)], [true, 10]);
+  const r11 = await rawPost(flooder, floodIp);
+  check('11th miss of one token: 429 with Retry-After', [r11.status, Number(r11.headers.get('retry-after')) > 0], [429, true]);
+  check('11th miss: no session call', sessionsFor(flooder), 10);
+  const sibling = `tokSIB${rnd()}`;
+  check('another token from the same IP is fine', [(await rawPost(sibling, floodIp)).status, sessionsFor(sibling)], [401, 1]);
+  check('the limited token from another IP is still 429 (per token)', (await rawPost(flooder, '198.51.100.201')).status, 429);
+  const cached = await post(T.employee, 'tools/list', {}, { 'X-Real-IP': floodIp });
+  check('a cache hit from the same IP still works', cached.status, 200);
+
+  // The IP cap: 600 misses from one IP, each a different token.
+  const ipCap = '198.51.100.220';
+  const sessionsBefore = sessionHits.length;
+  let capStatuses = [];
+  for (let i = 0; i < 600; i += 50) {
+    capStatuses = capStatuses.concat(await Promise.all(Array.from({ length: 50 }, () => rawPost(`tokCAP${rnd()}`, ipCap).then((r) => r.status))));
+  }
+  check('600 misses from one IP (600 tokens): all asked Clokio', [capStatuses.every((x) => x === 401), sessionHits.length - sessionsBefore], [true, 600]);
+  const r601 = await rawPost(`tokCAP${rnd()}`, ipCap);
+  check('601st miss from one IP: 429 with Retry-After', [r601.status, Number(r601.headers.get('retry-after')) > 0], [429, true]);
+  check('601st miss: no session call', sessionHits.length - sessionsBefore, 600);
+  check('a different IP is unaffected', (await rawPost(`tokCAP${rnd()}`, '198.51.100.221')).status, 401);
 
   // -- organization level ------------------------------------------------------------
   const org = await toolNames(T.org);
@@ -287,6 +318,13 @@ try {
   check('mid-tool 401 on /api/v1 too', [midTicket.status, midTicket.www], [401, WANT_WWW_INVALID]);
   check('mid-tool 401 dropped the cache: session asked again each time', sessionsFor(T.mid), 2);
 
+  // -- a business 401 (no invalid_token mark) -------------------------------------------
+  const pin1 = await post(T.pin, 'tools/call', { name: 'clokio_get_task', arguments: { id: 7 } });
+  check('business 401: HTTP 200, not a token refusal', [pin1.status, pin1.www], [200, null]);
+  check('business 401: the tool gets the error text', [Boolean(pin1.json?.result?.isError), /Invalid PIN for the given employee_code/.test(pin1.text)], [true, true]);
+  await post(T.pin, 'tools/call', { name: 'clokio_get_task', arguments: { id: 7 } });
+  check('business 401: the session cache is kept (one session call)', sessionsFor(T.pin), 1);
+
   // -- no token anywhere in the output -----------------------------------------------------
   const logs = out + err;
   check('no token in stdout/stderr', Object.values(T).filter((t) => logs.includes(t)), []);
@@ -306,6 +344,13 @@ const lim = new MissLimiter(2, 60_000, 3);
 check('limiter: 2 allowed, 3rd waits, new window resets', [lim.hit('a', 0), lim.hit('a', 1), lim.hit('a', 2) > 0, lim.hit('a', 60_000)], [0, 0, true, 0]);
 for (const ip of ['b', 'c', 'd', 'e']) lim.hit(ip, 10);
 check('limiter: capped, oldest evicted first', lim.size, 3);
+const peek = new MissLimiter(1, 60_000, 10);
+check('limiter: wait() counts nothing', [peek.wait('k', 0), peek.wait('k', 0), peek.hit('k', 0), peek.wait('k', 1) > 0], [0, 0, 0, true]);
+let fetchErr = null;
+try { await fetch('http://127.0.0.1:1/secret-path?token=abc'); } catch (e) { fetchErr = e; }
+const tag = errorTag(fetchErr);
+check('a fetch failure logs no message', [/^TypeError( \([A-Z_]+\))?$/.test(tag), tag.includes('secret-path') || tag.includes('abc')], [true, false]);
+check('errorTag: name and cause code', errorTag(Object.assign(new Error('https://x/?t=1'), { name: 'TypeError', cause: { code: 'ECONNREFUSED' } })), 'TypeError (ECONNREFUSED)');
 let envErr = null;
 try { loadHttpEnv({ MCP_INTERNAL_SECRET: '' }); } catch (e) { envErr = e.message; }
 check('env: no secret refuses to start', /MCP_INTERNAL_SECRET/.test(envErr ?? ''), true);

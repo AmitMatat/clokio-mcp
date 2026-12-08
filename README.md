@@ -399,17 +399,33 @@ How a request is served:
 - No bearer: **HTTP 401** with
   `WWW-Authenticate: Bearer resource_metadata="<MCP_PUBLIC_URL>/.well-known/oauth-protected-resource"`.
   The body is not read.
-- Clokio refuses the token (401 on `GET /api/mcp/session`, or on any API call
-  a tool makes): **HTTP 401** with
+- Clokio refuses the token (any 401 on `GET /api/mcp/session`, or a 401 on an
+  API call a tool makes whose `WWW-Authenticate` names `invalid_token`, which
+  Clokio adds to every auth-layer refusal of a bearer): **HTTP 401** with
   `WWW-Authenticate: Bearer error="invalid_token", resource_metadata="..."`, so
   Claude refreshes the token. It is never a tool error text. A refusal at the
   session check is logged (status only, at most once a minute), which is how a
   wrong `MCP_INTERNAL_SECRET` shows up.
-- Session-cache misses are limited to 60 a minute per client IP; over that the
-  answer is `429` with `Retry-After` and Clokio is not asked.
+- Any other 401 from a tool's API call (for example a clock-in with a wrong
+  PIN) is a business answer: the tool returns it as error text, the HTTP
+  status stays 200 and the session cache is kept.
+- Session-cache misses are limited per token (10 a minute, keyed on its
+  SHA-256) AND per client IP (600 a minute, since every Claude user arrives
+  from a few shared Anthropic addresses); both must have room. Over either the
+  answer is `429` with `Retry-After` and Clokio is not asked. Each limiter
+  tracks at most 10,000 keys.
 - The session answer is cached for 60 seconds under the SHA-256 of the token
-  (at most 1,000 entries), and dropped on any 401. Tokens are never logged or
-  stored, and request headers are never logged.
+  (at most 1,000 entries), and dropped when the token is refused. Tokens are
+  never logged or stored, and request headers are never logged. A failure is
+  logged by the error's name and network code only, never its message.
+- To change a connection's level, revoke it in Clokio (Profile > Connected
+  apps), then reconnect: Clokio approves a live connection's reconnect
+  automatically at its old level.
+- Clokio's own side: registration accepts redirect URIs on `claude.ai` and
+  `claude.com` (https) or localhost only (`MCP_ALLOWED_REDIRECT_HOSTS` on the
+  backend); `/oauth/register` 120 an hour per IP and 2000 a day, `/oauth/token`
+  300 a minute per IP. A connection whose OAuth client was unused for 30 days
+  is revoked silently (no alert).
 - Employee level ("My work"): the person's task and document tools on
   `/api/employee`, plus tickets, the CRM and My To-Do on `/api/v1` through the
   connection's acting scopes. Organization level: the toolsets the

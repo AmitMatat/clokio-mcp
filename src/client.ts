@@ -90,18 +90,25 @@ export interface ClokioConfig {
    */
   defaultActor?: string;
   /**
-   * HTTP mode only: called whenever Clokio answers 401, before the error is
-   * thrown. A 401 means the user's access token is no longer good, which the
-   * connector must answer as HTTP 401 (so the client refreshes) rather than
-   * as a tool error text; a handler that catches the error cannot hide it,
-   * because this fires first.
+   * HTTP mode only: called when Clokio refuses the user's access token, before
+   * the error is thrown: a 401 whose WWW-Authenticate names `invalid_token`
+   * (Clokio adds it to every auth-layer refusal of a bearer). The connector
+   * must answer that as HTTP 401 (so the client refreshes) rather than as a
+   * tool error text; a handler that catches the error cannot hide it, because
+   * this fires first. Any other 401 (a wrong clock-in PIN) is a business
+   * answer and reaches the tool as an ordinary error.
    */
   onUnauthorized?: () => void;
 }
 
-/** Report a 401 to the config's onUnauthorized hook (HTTP mode). */
-function noteStatus(config: ClokioConfig, status: number): void {
-  if (status === 401) config.onUnauthorized?.();
+/** True when a Clokio answer says the bearer itself is refused. */
+export function isTokenRefusal(res: Response): boolean {
+  return res.status === 401 && /\binvalid_token\b/i.test(res.headers.get('www-authenticate') ?? '');
+}
+
+/** Report a token refusal to the config's onUnauthorized hook (HTTP mode). */
+function noteStatus(config: ClokioConfig, res: Response): void {
+  if (isTokenRefusal(res)) config.onUnauthorized?.();
 }
 
 export function loadConfig(): ClokioConfig {
@@ -297,7 +304,7 @@ export async function requestRawBytes(
   }
 
   if (!res.ok) {
-    if (!fromStorage) noteStatus(config, res.status);
+    if (!fromStorage) noteStatus(config, res);
     const text = await res.text();
     let message = `Clokio API returned HTTP ${res.status}`;
     try {
@@ -405,7 +412,7 @@ export async function requestRaw(
   }
 
   if (!res.ok) {
-    if (!fromStorage) noteStatus(config, res.status);
+    if (!fromStorage) noteStatus(config, res);
     const text = await res.text();
     let message = `Clokio API returned HTTP ${res.status}`;
     try {
@@ -611,7 +618,7 @@ function applyQuery(url: URL, query: RequestOptions['query']): void {
 }
 
 async function parseEnvelope<T>(config: ClokioConfig, res: Response): Promise<T> {
-  noteStatus(config, res.status);
+  noteStatus(config, res);
   const text = await res.text();
   let parsed: unknown = undefined;
   if (text) {
