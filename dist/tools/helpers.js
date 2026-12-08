@@ -18,6 +18,22 @@ export function remoteUnofferedToolsNote(names) {
 /** Every tool registerTool put on a server, with its description as registered. */
 const registeredTools = new WeakMap();
 /**
+ * Take tools registerTool put on this server off it again (before connect()).
+ * A name not registered here is ignored.
+ */
+export function withdrawTools(server, names) {
+    const tools = registeredTools.get(server);
+    if (!tools)
+        return;
+    for (const name of names) {
+        const hit = tools.get(name);
+        if (!hit)
+            continue;
+        hit.tool.remove();
+        tools.delete(name);
+    }
+}
+/**
  * HTTP mode, once every toolset is registered: a description that sends the
  * model to a tool this server did not register (withheld for needing local
  * files, or outside the connection's scopes) gets a note naming those tools.

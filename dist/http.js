@@ -31,7 +31,7 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import { authHeaders } from './client.js';
 import { VERSION } from './version.js';
 import { noteUnofferedToolMentions } from './tools/helpers.js';
-import { registerAdminToolsets, registerEmployeeLevelToolsets, toolsetsForScopes } from './toolsets.js';
+import { registerAdminToolsets, registerEmployeeLevelToolsets, toolsetsForScopes, withdrawTicketToolsWithoutTaskScopes, } from './toolsets.js';
 /**
  * The whole-request deadline: a POST /mcp still running after this is
  * answered 504 (or its connection closed, if the answer had started), and
@@ -141,6 +141,8 @@ function bearerConfig(env, token, clientIp) {
         mode: 'admin',
         transport: 'http',
         fetchTimeoutMs: env.fetchTimeoutMs ?? FETCH_TIMEOUT_MS,
+        // Links in answers point at the app people open, never the private baseUrl.
+        appUrl: env.authServer,
         auth: { kind: 'bearer', token, internalSecret: env.internalSecret, ...(clientIp ? { clientIp } : {}) },
     };
 }
@@ -229,19 +231,24 @@ export function errorTag(e) {
     const code = e?.cause?.code;
     return typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? `${name} (${code})` : name;
 }
-/** Session-check misses per token (sha256) a minute. */
+/** Session checks per token (sha256) a minute; one that ends in 'error' does not count. */
 export const MISSES_PER_TOKEN = 10;
-/** Session-check misses per client IP a minute: every Claude user shares a few Anthropic addresses. */
+/**
+ * Refused tokens (session 401) per client IP a minute. Only refusals count:
+ * every Claude user shares a few Anthropic addresses.
+ */
 export const MISSES_PER_IP = 600;
 const MISS_WINDOW_MS = 60_000;
 const MISS_LIMITER_MAX = 10_000;
 /**
- * Session-cache misses per key, in fixed one-minute windows. Two are used
- * (createHttpHandler): per sha256(token), 10 a minute, so one bad or
- * replayed token cannot hammer Clokio; and per client IP (X-Real-IP, see
- * clientIpOf), 600 a minute, sized for Anthropic's shared egress. A miss is
- * allowed only when BOTH have room (wait() on both, then hit() on both);
- * over either the request is 429 and Clokio is not asked. At most
+ * Counts per key, in fixed one-minute windows. Two are used
+ * (createHttpHandler): per sha256(token), 10 session checks a minute (those
+ * ending in 'error' not counted), so one bad or replayed token cannot hammer
+ * Clokio; and per client IP (X-Real-IP, see clientIpOf), 600 REFUSED tokens
+ * a minute, so valid users behind Anthropic's shared egress and Clokio's own
+ * outages never lock an address. A miss is checked only when BOTH have room
+ * (wait() on both); each is counted (hit()) once the answer is known; over
+ * either the request is 429 and Clokio is not asked. At most
  * MISS_LIMITER_MAX keys are tracked per limiter; the oldest window is evicted
  * first, so neither map can grow without bound.
  */
@@ -390,6 +397,9 @@ function buildMcpServer(session, base) {
     else {
         registerAdminToolsets(server, { ...base, mode: 'admin' }, toolsetsForScopes(session.scopes));
     }
+    // Ticket tools that also need tasks:* go when the scopes reach none (an
+    // employee level connection always: its acting scopes never include them).
+    withdrawTicketToolsWithoutTaskScopes(server, session.scopes);
     // A description that names a tool this connection lacks says so.
     noteUnofferedToolMentions(server);
     return server;
@@ -415,11 +425,13 @@ export function createHttpHandler(env) {
     const invalidToken = (res) => sendJson(res, 401, { error: 'invalid_token', error_description: 'The access token is invalid or expired.' }, { 'WWW-Authenticate': `Bearer error="invalid_token", ${resourceMetadata}` });
     /**
      * One session check per token at a time: a miss that finds one in flight
-     * awaits it (no second call, no limiter count). The call counts against the
-     * token's miss limiter once it has an answer, unless that answer is 'error'
-     * (5xx, network, timeout): Clokio's trouble is not the token's fault.
+     * awaits it (no second call, no limiter count). Once the call has an
+     * answer it counts against the token's miss limiter unless that answer is
+     * 'error' (5xx, network, timeout): Clokio's trouble is not the token's
+     * fault. It counts against the client IP's limiter only when the token was
+     * refused ('unauthorized').
      */
-    function checkSession(key, token, clientIp) {
+    function checkSession(key, ipKey, token, clientIp) {
         const pending = (async () => {
             let answer;
             try {
@@ -430,6 +442,11 @@ export function createHttpHandler(env) {
             }
             if (answer.kind !== 'error')
                 tokenMisses.hit(key);
+            // The IP's budget counts refused tokens only: every Claude user shares
+            // a few Anthropic addresses, so valid tokens and Clokio's own outages
+            // must never lock them out.
+            if (answer.kind === 'unauthorized')
+                ipMisses.hit(ipKey);
             if (answer.kind === 'unauthorized') {
                 cache.delete(key);
                 logSessionRefused();
@@ -467,17 +484,17 @@ export function createHttpHandler(env) {
         if (!session) {
             let pending = inflight.get(key);
             if (!pending) {
-                // A cache miss costs a call to Clokio: limited per token AND per
-                // client IP. Both are asked before either counts, so a refusal by
-                // one spends nothing of the other. The token's count is taken when
-                // the answer is in (checkSession); one call is in flight per token,
-                // so the limit still holds.
+                // A cache miss costs a call to Clokio: limited per token (every
+                // answer but 'error') AND per client IP (refused tokens only). Both
+                // are asked here and counted when the answer is in (checkSession);
+                // one call is in flight per token, so the token limit holds. Many
+                // refused tokens checked at once from one IP can overshoot its
+                // budget by the number in flight, then it is 429.
                 const ipKey = clientIp ?? 'unknown';
                 const wait = Math.max(tokenMisses.wait(key), ipMisses.wait(ipKey));
                 if (wait)
                     return (r) => jsonRpcError(r, 429, 'Too many requests. Try again shortly.', { 'Retry-After': String(wait) });
-                ipMisses.hit(ipKey);
-                pending = checkSession(key, token, clientIp);
+                pending = checkSession(key, ipKey, token, clientIp);
             }
             const answer = await pending;
             if (answer.kind === 'unauthorized')

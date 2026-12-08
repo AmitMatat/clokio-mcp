@@ -40,13 +40,62 @@ export function assertLocalFiles(config) {
         throw new Error(LOCAL_FILES_UNAVAILABLE);
     }
 }
+/** The address a person opens Clokio at (links in answers). */
+export function appUrlOf(config) {
+    return (config.appUrl ?? config.baseUrl).replace(/\/+$/, '');
+}
+/**
+ * HTTP mode: the most of one downloaded file this process reads into memory.
+ * A file declared larger is not read at all; a stream that passes it is cut
+ * off and its fetch aborted. stdio has no cap (the file may be saved to disk).
+ */
+export const HTTP_DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024;
+/** The cap requestRawBytes applies: HTTP_DOWNLOAD_MAX_BYTES in HTTP mode, none in stdio. */
+export function downloadCapOf(config) {
+    return transportOf(config) === 'http' ? HTTP_DOWNLOAD_MAX_BYTES : undefined;
+}
+/**
+ * Read a successful body, stopping at `max` bytes when a cap is given. A
+ * declared Content-Length over the cap is refused before a byte is read; a
+ * stream that passes it is cancelled. Either way `abort` is called, so the
+ * connection is not left downloading into nothing.
+ */
+async function readBodyCapped(res, max, abort) {
+    if (max === undefined)
+        return { buffer: Buffer.from(await res.arrayBuffer()) };
+    const declared = Number(res.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > max) {
+        abort();
+        return { tooLarge: { bytes: declared } };
+    }
+    if (!res.body)
+        return { buffer: Buffer.alloc(0) };
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done)
+            break;
+        total += value.byteLength;
+        if (total > max) {
+            await reader.cancel().catch(() => undefined);
+            abort();
+            return { tooLarge: {} };
+        }
+        chunks.push(value);
+    }
+    return { buffer: Buffer.concat(chunks) };
+}
 /**
  * The signal one fetch runs under: the call's own timeoutMs, else the
  * config's fetchTimeoutMs, combined with the config's request signal.
  * undefined when none applies (stdio without timeoutMs: unchanged).
  */
-export function fetchSignal(config, timeoutMs) {
+export function fetchSignal(config, timeoutMs, extra) {
     const signals = [];
+    if (extra)
+        signals.push(extra);
     const ms = timeoutMs ?? config.fetchTimeoutMs;
     if (ms)
         signals.push(AbortSignal.timeout(ms));
@@ -215,6 +264,9 @@ export async function requestRawBytes(config, path, query) {
     const auth = authHeaders(config);
     const url = buildUrl(config, path);
     applyQuery(url, query);
+    // Aborted when the body passes the download cap (HTTP mode).
+    const cut = new AbortController();
+    const cap = downloadCapOf(config);
     let res;
     // A 401 from the storage origin (no credential is sent there) says nothing
     // about the user's token; only Clokio's own 401 does.
@@ -224,7 +276,7 @@ export async function requestRawBytes(config, path, query) {
         res = await fetch(url, {
             headers: auth,
             redirect: 'manual',
-            signal: fetchSignal(config),
+            signal: fetchSignal(config, undefined, cut.signal),
         });
         if (res.status >= 300 && res.status < 400) {
             const location = res.headers.get('location');
@@ -237,7 +289,7 @@ export async function requestRawBytes(config, path, query) {
             }
             // NO headers: the key must not cross to the storage origin.
             fromStorage = true;
-            res = await fetch(target, { redirect: 'error', signal: fetchSignal(config) });
+            res = await fetch(target, { redirect: 'error', signal: fetchSignal(config, undefined, cut.signal) });
         }
     }
     catch (e) {
@@ -262,8 +314,11 @@ export async function requestRawBytes(config, path, query) {
     }
     const contentType = res.headers.get('content-type') ?? 'application/octet-stream';
     const fileName = dispositionFileName(res.headers.get('content-disposition'));
-    const buffer = Buffer.from(await res.arrayBuffer());
-    return { buffer, contentType, fileName };
+    // HTTP mode never holds more than the cap of one file in memory.
+    const read = await readBodyCapped(res, cap, () => cut.abort());
+    if ('tooLarge' in read)
+        return { buffer: Buffer.alloc(0), contentType, fileName, tooLarge: read.tooLarge };
+    return { buffer: read.buffer, contentType, fileName };
 }
 /**
  * Decide whether an attachment is text, from BOTH the content-type and the file
@@ -289,6 +344,7 @@ export function looksLikeText(contentType, fileName) {
 export async function requestRaw(config, path, fileName) {
     const auth = authHeaders(config);
     const url = buildUrl(config, path);
+    const cut = new AbortController();
     let res;
     // A 401 from the storage origin (no credential is sent there) says nothing
     // about the user's token; only Clokio's own 401 does.
@@ -306,7 +362,7 @@ export async function requestRaw(config, path, fileName) {
         res = await fetch(url, {
             headers: auth,
             redirect: 'manual',
-            signal: fetchSignal(config),
+            signal: fetchSignal(config, undefined, cut.signal),
         });
         if (res.status >= 300 && res.status < 400) {
             const location = res.headers.get('location');
@@ -334,7 +390,7 @@ export async function requestRaw(config, path, fileName) {
             }
             // NO headers: the key must not cross to the storage origin.
             fromStorage = true;
-            res = await fetch(target, { redirect: 'error', signal: fetchSignal(config) });
+            res = await fetch(target, { redirect: 'error', signal: fetchSignal(config, undefined, cut.signal) });
         }
     }
     catch (e) {
@@ -358,7 +414,12 @@ export async function requestRaw(config, path, fileName) {
         throw new ClokioApiError(res.status, message);
     }
     const type = res.headers.get('content-type') ?? 'application/octet-stream';
-    const buffer = Buffer.from(await res.arrayBuffer());
+    const read = await readBodyCapped(res, downloadCapOf(config), () => cut.abort());
+    if ('tooLarge' in read) {
+        return `[file too large to read here: ${type}${read.tooLarge.bytes ? `, ${(read.tooLarge.bytes / 1024 / 1024).toFixed(1)} MB` : ''}]\n\n` +
+            `The remote connector reads files up to ${HTTP_DOWNLOAD_MAX_BYTES / 1024 / 1024} MB. Ask the person to open it in Clokio.`;
+    }
+    const buffer = read.buffer;
     const isText = looksLikeText(type, fileName);
     const kb = (buffer.byteLength / 1024).toFixed(1);
     if (isText) {

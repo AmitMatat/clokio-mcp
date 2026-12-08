@@ -20,6 +20,7 @@ import { registerCrmActivityTools } from './tools/crm-activities.js';
 import { registerCrmCustomerTools } from './tools/crm-customers.js';
 import { registerTodoTools } from './tools/todos.js';
 import { registerFormTools } from './tools/forms.js';
+import { withdrawTools } from './tools/helpers.js';
 
 /**
  * The optional tool groups a session can turn OFF.
@@ -157,6 +158,31 @@ export function registerEmployeeToolsets(server: McpServer, config: ClokioConfig
  * connection's acting key (its "acting scopes").
  */
 export const EMPLOYEE_LEVEL_V1_TOOLSETS = ['tickets', 'crm', 'todos'] as const satisfies readonly Toolset[];
+
+/**
+ * Ticket tools whose endpoints ALSO need a tasks:* scope (tasks:read or
+ * tasks:write beside the tickets scope): the ticket's tasks, a task opened
+ * from a ticket, and the contact's client with its tasks. The tickets toolset
+ * is reached by tickets:* alone, so without this list these would be offered
+ * to a connection whose every call of them is a 403. An employee-level
+ * connection never has them: its acting scopes never include tasks:*. A
+ * small explicit list, because the scope a tool needs is written only in its
+ * description, not in anything the code could read.
+ */
+export const TICKET_TOOLS_NEEDING_TASK_SCOPES = [
+  'clokio_list_ticket_tasks',
+  'clokio_create_task_from_ticket',
+  'clokio_get_contact_client',
+] as const;
+
+/**
+ * Remote connector: withdraw TICKET_TOOLS_NEEDING_TASK_SCOPES when the
+ * connection's scopes reach no tasks:* scope ("full" reaches them).
+ */
+export function withdrawTicketToolsWithoutTaskScopes(server: McpServer, scopes: readonly string[]): void {
+  if (toolsetsForScopes(scopes, ['tasks']).has('tasks')) return;
+  withdrawTools(server, TICKET_TOOLS_NEEDING_TASK_SCOPES);
+}
 
 /**
  * An employee-level remote connection: the person's own surface (tasks and

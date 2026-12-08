@@ -46,6 +46,21 @@ export function remoteUnofferedToolsNote(names: string[]): string {
 const registeredTools = new WeakMap<McpServer, Map<string, { tool: RegisteredTool; description: string }>>();
 
 /**
+ * Take tools registerTool put on this server off it again (before connect()).
+ * A name not registered here is ignored.
+ */
+export function withdrawTools(server: McpServer, names: readonly string[]): void {
+  const tools = registeredTools.get(server);
+  if (!tools) return;
+  for (const name of names) {
+    const hit = tools.get(name);
+    if (!hit) continue;
+    hit.tool.remove();
+    tools.delete(name);
+  }
+}
+
+/**
  * HTTP mode, once every toolset is registered: a description that sends the
  * model to a tool this server did not register (withheld for needing local
  * files, or outside the connection's scopes) gets a note naming those tools.

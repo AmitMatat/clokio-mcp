@@ -7,19 +7,33 @@ with OAuth for MCP and `GET /api/mcp/session` (branch `feature/remote-mcp`); std
 
 - `node dist/index.js --http`: a stateless Streamable HTTP server (`POST /mcp`, `GET /mcp` 405,
   `/.well-known/oauth-protected-resource`, `/health`). Each request carries the user's OAuth bearer token;
-  the session check is cached for 60 s under the token's SHA-256. Env: `PORT`, `CLOKIO_BASE_URL`,
-  `MCP_INTERNAL_SECRET`, `MCP_PUBLIC_URL`, `CLOKIO_AUTH_SERVER`. See "Remote mode" in the README.
+  the session check is cached for 60 s under the token's SHA-256, and concurrent misses of one token share
+  one check. Env: `PORT`, `CLOKIO_BASE_URL`, `MCP_INTERNAL_SECRET`, `MCP_PUBLIC_URL`, `CLOKIO_AUTH_SERVER`
+  (and `MCP_REQUEST_DEADLINE_MS` / `MCP_FETCH_TIMEOUT_MS` / `MCP_SESSION_TIMEOUT_MS` for tests). See
+  "Remote mode" in the README.
 - The client IP is `X-Real-IP`, else the socket address; `CF-Connecting-IP` and `X-Forwarded-For` are
-  never believed. Session-cache misses are limited to 60 a minute per IP (429 with `Retry-After`).
-- A 401 from Clokio, on the session check or during a tool call, is answered as HTTP 401 with
-  `WWW-Authenticate: Bearer error="invalid_token", resource_metadata=...`, never as a tool error;
-  no token at all is 401 with `resource_metadata` only.
-- Employee level: task and document tools on `/api/employee` plus tickets, CRM and to-dos on `/api/v1`.
-  Organization level: the toolsets the connection's scopes reach.
-- In HTTP mode, tools whose optional local file parameter is removed say so in their description, and
-  download messages no longer suggest `save_path`.
+  never believed. Session checks are limited to 10 a minute per token (a check ending in a Clokio 5xx or
+  network failure does not count) and to 600 REFUSED tokens a minute per client IP (valid tokens, errors
+  and requests that join a check in flight never count); over either, 429 with `Retry-After`.
+- Any 401 on the session check, and a 401 during a tool call whose `WWW-Authenticate` names
+  `invalid_token`, is answered as HTTP 401 with `WWW-Authenticate: Bearer error="invalid_token",
+  resource_metadata=...`, never as a tool error. Any other 401 during a tool call (a wrong clock-in PIN)
+  stays a tool error with HTTP 200. No token at all is 401 with `resource_metadata` only.
+- Timeouts: each Clokio fetch 60 s, the session check 15 s (503), a whole request 110 s (504 with a
+  JSON-RPC error; its fetches are aborted).
+- Downloads in HTTP mode read at most 25 MB of a file (a larger one is described with a link to open it in
+  Clokio, never buffered), and extract PDF text only under 10 MB.
+- Employee level: task and document tools on `/api/employee` plus tickets, CRM and to-dos on `/api/v1`
+  (without the ticket tools that also need `tasks:*`). Organization level: the toolsets the connection's
+  scopes reach; those three ticket tools only when the scopes include a `tasks:*` scope.
+- `@modelcontextprotocol/sdk` floor raised to `^1.25.0` (the first with `webStandardStreamableHttp.js`);
+  a stdio start does not load the HTTP server.
+- In HTTP mode, tools whose optional local file parameter is removed (with `overwrite`) say so in their
+  description, a description naming a tool the connection does not offer says so, and download messages
+  no longer suggest `save_path`.
 - The toolset selection moved from `index.ts` to `toolsets.ts`; stdio behaves as before.
-- Tests: `test/http-server.mjs`; `test/http-local-files.mjs` now pins the exact six tools absent over HTTP.
+- Tests: `test/http-server.mjs`, `test/http-deadlines.mjs`, `test/http-review-2.mjs`;
+  `test/http-local-files.mjs` now pins the exact six tools absent over HTTP.
 
 ## 0.46.1
 

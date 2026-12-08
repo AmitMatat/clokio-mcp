@@ -21,13 +21,16 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ClokioApiError, loadConfig, request } from './client.js';
 import { VERSION } from './version.js';
 import { OPTIONAL_TOOLSETS, registerAdminToolsets, registerEmployeeToolsets, selectedEmployeeToolsets, selectedToolsets, } from './toolsets.js';
-import { loadHttpEnv, startHttpServer } from './http.js';
 /** How long the startup /me check may take before the server says so and stops. */
 const STARTUP_TIMEOUT_MS = 15_000;
 async function main() {
     // The hosted remote connector (Streamable HTTP, OAuth bearer per request).
     // It reads its own env and never a CLOKIO_API_KEY; stdio below is unchanged.
     if (process.argv.includes('--http')) {
+        // Loaded only here: a stdio start never loads the HTTP server or the
+        // SDK's Streamable HTTP transport (which needs @modelcontextprotocol/sdk
+        // 1.25.0 or newer).
+        const { loadHttpEnv, startHttpServer } = await import('./http.js');
         await startHttpServer(loadHttpEnv());
         return;
     }

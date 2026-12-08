@@ -413,12 +413,14 @@ How a request is served:
 - Any other 401 from a tool's API call (for example a clock-in with a wrong
   PIN) is a business answer: the tool returns it as error text, the HTTP
   status stays 200 and the session cache is kept.
-- Concurrent misses of one token share a single session check. Session-cache
-  misses are limited per token (10 a minute, keyed on its SHA-256; a check
-  that ends in a Clokio 5xx or network failure does not count) AND per client IP (600 a minute, since every Claude user arrives
-  from a few shared Anthropic addresses); both must have room. Over either the
-  answer is `429` with `Retry-After` and Clokio is not asked. Each limiter
-  tracks at most 10,000 keys.
+- Concurrent misses of one token share a single session check. Session checks
+  are limited per token (10 a minute, keyed on its SHA-256; a check that ends
+  in a Clokio 5xx or network failure does not count) AND per client IP (600
+  REFUSED tokens a minute: valid tokens, Clokio errors and requests that join
+  a check in flight never count, since every Claude user arrives from a few
+  shared Anthropic addresses); both must have room. Over either the answer is
+  `429` with `Retry-After` and Clokio is not asked. Each limiter tracks at
+  most 10,000 keys.
 - The session answer is cached for 60 seconds under the SHA-256 of the token
   (at most 1,000 entries), and dropped when the token is refused. Tokens are
   never logged or stored, and request headers are never logged. A failure is
@@ -439,7 +441,13 @@ How a request is served:
 - **Local-file tools are absent.** Tools that need a local path (uploads, the
   save-all download) are not registered, and optional `file_paths` /
   `save_path` / `save_dir` parameters are removed, with `overwrite` alongside
-  them; files come back inline instead. A tool description that names a tool
+  them; files come back inline instead, up to 25 MB a file (a larger one is
+  not read: the answer says so and links to it in Clokio). PDF text is
+  extracted only under 10 MB.
+- The ticket tools that also need a `tasks:*` scope
+  (`clokio_list_ticket_tasks`, `clokio_create_task_from_ticket`,
+  `clokio_get_contact_client`) are offered only when the scopes include one,
+  so never at employee level. A tool description that names a tool
   this connection does not offer (for example `clokio_upload_ticket_attachment`)
   ends with a note naming it.
 - If Clokio's `min_mcp_version` is newer than this build, sessions are still

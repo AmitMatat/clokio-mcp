@@ -7,7 +7,7 @@
  * credential and redirect handling. This module never fetches; it only decides
  * what to DO with what it was given.
  */
-import { assertLocalFiles, ClokioApiError, looksLikeText, requestRawBytes, seg, transportOf, } from './client.js';
+import { appUrlOf, assertLocalFiles, ClokioApiError, HTTP_DOWNLOAD_MAX_BYTES, looksLikeText, requestRawBytes, seg, transportOf, } from './client.js';
 import { mcpContent } from './tools/helpers.js';
 import { wrapInline, wrapUntrusted } from './untrusted.js';
 /**
@@ -22,6 +22,16 @@ const TEXT_INLINE_LIMIT = 100_000;
  * Over this, we describe it and point at save_path.
  */
 const IMAGE_INLINE_LIMIT = 4 * 1024 * 1024; // 4 MB
+/**
+ * HTTP mode: a PDF larger than this is not handed to pdfjs. Parsing holds the
+ * whole document and its pages in memory on a server shared by every user;
+ * the person opens a large PDF in Clokio instead. stdio has no limit.
+ */
+export const HTTP_PDF_EXTRACT_MAX_BYTES = 10 * 1024 * 1024;
+/** "Open it in Clokio: <url>" when a link is known, else the plain request. */
+function openInClokio(openUrl) {
+    return openUrl ? `Open it in Clokio: ${openUrl}` : 'Ask the person to open it in Clokio.';
+}
 function extensionOf(fileName) {
     return (fileName ?? '').toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? '';
 }
@@ -219,8 +229,8 @@ export async function saveBuffer(config, buffer, savePath, overwrite) {
  *   - anything else  -> a type+size description, as today
  */
 export async function downloadAttachment(config, taskId, attachmentId, opts) {
-    const { buffer, contentType } = await requestRawBytes(config, `/tasks/${taskId}/attachments/${attachmentId}`);
-    return renderDownload(config, buffer, contentType, opts);
+    const { buffer, contentType, tooLarge } = await requestRawBytes(config, `/tasks/${taskId}/attachments/${attachmentId}`);
+    return renderDownload(config, buffer, contentType, { ...opts, tooLarge, openUrl: `${appUrlOf(config)}/tasks/${seg(taskId)}/view` });
 }
 /**
  * Download one Docs attachment
@@ -232,11 +242,16 @@ export async function downloadAttachment(config, taskId, attachmentId, opts) {
  * not one of this document's own uploads.
  */
 export async function downloadDocAttachment(config, docId, storagePath, opts) {
-    const { buffer, contentType, fileName } = await requestRawBytes(config, `/docs/${docId}/attachments/download`, { path: storagePath });
+    const { buffer, contentType, fileName, tooLarge } = await requestRawBytes(config, `/docs/${docId}/attachments/download`, { path: storagePath });
     // The type-detection hint: the caller's name, else what the response
     // declared, else the last segment of the storage path.
     const hint = opts.fileName ?? fileName ?? storagePath.split('/').pop();
-    return renderDownload(config, buffer, contentType, { ...opts, fileName: hint });
+    return renderDownload(config, buffer, contentType, {
+        ...opts,
+        fileName: hint,
+        tooLarge,
+        openUrl: `${appUrlOf(config)}/docs/${seg(docId)}/page`,
+    });
 }
 /**
  * A file name reduced to a TYPE HINT (N16): `attachment.<ext>` when it ends in
@@ -255,9 +270,11 @@ export function typeHintOnly(name) {
  * PDF text and ZIP entry names come back inside the untrusted wrapper; the
  * file name is a type hint only (N16) and save_path is the caller's own path.
  */
-async function downloadCustomerFile(config, path, opts) {
-    const { buffer, contentType, fileName } = await requestRawBytes(config, path);
+async function downloadCustomerFile(config, path, opts, openUrl) {
+    const { buffer, contentType, fileName, tooLarge } = await requestRawBytes(config, path);
     return renderDownload(config, buffer, contentType, {
+        tooLarge,
+        openUrl,
         savePath: opts.savePath,
         overwrite: opts.overwrite,
         fileName: typeHintOnly(opts.fileName ?? fileName),
@@ -266,7 +283,7 @@ async function downloadCustomerFile(config, path, opts) {
 }
 /** Download one file of a ticket message (GET /api/v1/tickets/{id}/attachments/{attachmentId}). */
 export async function downloadTicketAttachment(config, ticketId, attachmentId, opts) {
-    return downloadCustomerFile(config, `/tickets/${seg(ticketId)}/attachments/${seg(attachmentId)}`, opts);
+    return downloadCustomerFile(config, `/tickets/${seg(ticketId)}/attachments/${seg(attachmentId)}`, opts, `${appUrlOf(config)}/tickets/${seg(ticketId)}`);
 }
 /** Download one CRM file (GET /api/v1/crm/files/{id}). */
 export async function downloadCrmFile(config, fileId, opts) {
@@ -323,8 +340,10 @@ export function inlineMediaRows(task, comments) {
  * redirect to signed storage by hand and sends no X-API-Key there.
  */
 export async function downloadTaskMedia(config, taskId, path, opts) {
-    const { buffer, contentType } = await requestRawBytes(config, `/tasks/${seg(taskId)}/media`, { path });
+    const { buffer, contentType, tooLarge } = await requestRawBytes(config, `/tasks/${seg(taskId)}/media`, { path });
     return renderDownload(config, buffer, contentType, {
+        tooLarge,
+        openUrl: `${appUrlOf(config)}/tasks/${seg(taskId)}/view`,
         savePath: opts.savePath,
         overwrite: opts.overwrite,
         fileName: typeHintOnly(path.split('/').pop()),
@@ -346,6 +365,13 @@ function wrapCapped(body, truncated) {
  * names inside the untrusted-content wrapper. Images stay images.
  */
 export async function renderDownload(config, buffer, contentType, opts) {
+    // Over the download cap (HTTP mode): nothing was read, so only describe it.
+    if (opts.tooLarge) {
+        const size = opts.tooLarge.bytes ? `, ${(opts.tooLarge.bytes / 1024 / 1024).toFixed(1)} MB` : '';
+        return (`[file too large to read here: ${contentType}${size}]\n\n` +
+            `The remote connector reads files up to ${HTTP_DOWNLOAD_MAX_BYTES / 1024 / 1024} MB, and this one is larger. ` +
+            openInClokio(opts.openUrl));
+    }
     const kb = (buffer.byteLength / 1024).toFixed(1);
     if (opts.savePath) {
         const abs = await saveBuffer(config, buffer, opts.savePath, opts.overwrite ?? false);
@@ -361,6 +387,14 @@ export async function renderDownload(config, buffer, contentType, opts) {
     const ext = extensionOf(opts.fileName);
     // PDF -> text
     if (ext === 'pdf' || contentType.includes('application/pdf')) {
+        if (transportOf(config) === 'http' && buffer.byteLength > HTTP_PDF_EXTRACT_MAX_BYTES) {
+            return {
+                kind: 'pdf',
+                error: `This PDF is larger than ${HTTP_PDF_EXTRACT_MAX_BYTES / 1024 / 1024} MB, so its text is not extracted ` +
+                    `on the remote connector. ${openInClokio(opts.openUrl)}`,
+                file_size: buffer.byteLength,
+            };
+        }
         try {
             const { text, pages } = await extractPdfText(buffer);
             const { body, truncated } = capText(config, text);
@@ -427,7 +461,7 @@ export async function renderDownload(config, buffer, contentType, opts) {
         'The bytes are not included - they would be unreadable here and would cost a great deal of context. ' +
         (transportOf(config) === 'stdio'
             ? 'Pass save_path to write the file to disk, or ask the person to open it in Clokio.'
-            : 'Ask the person to open it in Clokio.'));
+            : openInClokio(opts.openUrl)));
 }
 /**
  * Coerce whatever the attachments endpoint returned into a plain array of rows,
