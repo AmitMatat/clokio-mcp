@@ -41,6 +41,18 @@ export type ClokioTransport = 'stdio' | 'http';
  */
 export const PATH_PARAMS = ['file_path', 'file_paths', 'save_path', 'save_dir'] as const;
 
+/**
+ * Parameters that only mean something next to a path parameter. When HTTP
+ * mode drops the path parameter, its companions go with it, so no tool
+ * offers `overwrite` with nothing to overwrite.
+ */
+export const PATH_COMPANIONS: Readonly<Record<(typeof PATH_PARAMS)[number], readonly string[]>> = {
+  file_path: [],
+  file_paths: [],
+  save_path: ['overwrite'],
+  save_dir: ['overwrite'],
+};
+
 export const LOCAL_FILES_UNAVAILABLE = 'Local files are not available on the remote connector.';
 
 /** The transport a config runs over; absent means stdio, as before. */
@@ -99,6 +111,41 @@ export interface ClokioConfig {
    * answer and reaches the tool as an ordinary error.
    */
   onUnauthorized?: () => void;
+  /**
+   * HTTP mode only: every fetch to Clokio (and to signed storage after a
+   * download redirect) is aborted after this many milliseconds, unless the
+   * call passes its own `timeoutMs`. Absent (stdio): no limit, as before.
+   */
+  fetchTimeoutMs?: number;
+  /**
+   * HTTP mode only: the whole request's deadline. When it aborts, every fetch
+   * still running for that request is aborted too.
+   */
+  signal?: AbortSignal;
+}
+
+/**
+ * The signal one fetch runs under: the call's own timeoutMs, else the
+ * config's fetchTimeoutMs, combined with the config's request signal.
+ * undefined when none applies (stdio without timeoutMs: unchanged).
+ */
+export function fetchSignal(config: ClokioConfig, timeoutMs?: number): AbortSignal | undefined {
+  const signals: AbortSignal[] = [];
+  const ms = timeoutMs ?? config.fetchTimeoutMs;
+  if (ms) signals.push(AbortSignal.timeout(ms));
+  if (config.signal) signals.push(config.signal);
+  if (signals.length <= 1) return signals[0];
+  if (typeof (AbortSignal as any).any === 'function') return (AbortSignal as any).any(signals) as AbortSignal;
+  // Node 18 has no AbortSignal.any: combine by hand.
+  const controller = new AbortController();
+  for (const s of signals) {
+    if (s.aborted) {
+      controller.abort(s.reason);
+      break;
+    }
+    s.addEventListener('abort', () => controller.abort(s.reason), { once: true });
+  }
+  return controller.signal;
 }
 
 /** True when a Clokio answer says the bearer itself is refused. */
@@ -280,6 +327,7 @@ export async function requestRawBytes(
     res = await fetch(url, {
       headers: auth,
       redirect: 'manual',
+      signal: fetchSignal(config),
     });
 
     if (res.status >= 300 && res.status < 400) {
@@ -296,7 +344,7 @@ export async function requestRawBytes(
       }
       // NO headers: the key must not cross to the storage origin.
       fromStorage = true;
-      res = await fetch(target, { redirect: 'error' });
+      res = await fetch(target, { redirect: 'error', signal: fetchSignal(config) });
     }
   } catch (e) {
     if (e instanceof ClokioApiError) throw e;
@@ -371,6 +419,7 @@ export async function requestRaw(
     res = await fetch(url, {
       headers: auth,
       redirect: 'manual',
+      signal: fetchSignal(config),
     });
 
     if (res.status >= 300 && res.status < 400) {
@@ -404,7 +453,7 @@ export async function requestRaw(
 
       // NO headers: the key must not cross to the storage origin.
       fromStorage = true;
-      res = await fetch(target, { redirect: 'error' });
+      res = await fetch(target, { redirect: 'error', signal: fetchSignal(config) });
     }
   } catch (e) {
     if (e instanceof ClokioApiError) throw e;
@@ -505,6 +554,7 @@ export async function requestUpload<T = unknown>(
       headers: { ...auth, Accept: 'application/json' },
       body: form,
       redirect: 'error',
+      signal: fetchSignal(config),
     });
   } catch (e) {
     throw new ClokioApiError(0, `Network error reaching Clokio: ${(e as Error).message}`);
@@ -594,7 +644,7 @@ export async function request<T = unknown>(
       headers,
       body: payload,
       redirect: 'error',
-      signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
+      signal: fetchSignal(config, timeoutMs),
     });
   } catch (e) {
     throw new ClokioApiError(0, `Network error reaching Clokio: ${(e as Error).message}`);

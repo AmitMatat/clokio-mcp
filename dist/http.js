@@ -30,7 +30,32 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { authHeaders } from './client.js';
 import { VERSION } from './version.js';
+import { noteUnofferedToolMentions } from './tools/helpers.js';
 import { registerAdminToolsets, registerEmployeeLevelToolsets, toolsetsForScopes } from './toolsets.js';
+/**
+ * The whole-request deadline: a POST /mcp still running after this is
+ * answered 504 (or its connection closed, if the answer had started), and
+ * every Clokio fetch it still has open is aborted. Below SERVER_REQUEST_TIMEOUT_MS.
+ */
+export const REQUEST_DEADLINE_MS = 110_000;
+/** Each Clokio fetch a tool makes in HTTP mode (a call passing its own timeoutMs keeps it). */
+export const FETCH_TIMEOUT_MS = 60_000;
+/** The session check (GET /api/mcp/session). */
+export const SESSION_TIMEOUT_MS = 15_000;
+/** Node's requestTimeout: receiving a request (headers and body); it does not bound the handler. */
+const SERVER_REQUEST_TIMEOUT_MS = 120_000;
+/** The most a timeout variable may say: the deadline must stay below the server's 120 s. */
+const MAX_TIMEOUT_MS = 115_000;
+function timeoutMs(env, name, fallback) {
+    const raw = env[name]?.trim();
+    if (!raw)
+        return fallback;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 1 || n > MAX_TIMEOUT_MS) {
+        throw new Error(`${name} must be a whole number of milliseconds from 1 to ${MAX_TIMEOUT_MS}, got ${JSON.stringify(raw)}.`);
+    }
+    return n;
+}
 const trimSlashes = (s) => s.replace(/\/+$/, '');
 function absoluteUrl(name, value) {
     try {
@@ -60,6 +85,9 @@ export function loadHttpEnv(env = process.env) {
         internalSecret,
         publicUrl: absoluteUrl('MCP_PUBLIC_URL', env.MCP_PUBLIC_URL?.trim() || 'https://mcp.clokio.io'),
         authServer: absoluteUrl('CLOKIO_AUTH_SERVER', env.CLOKIO_AUTH_SERVER?.trim() || 'https://app.clokio.io'),
+        requestDeadlineMs: timeoutMs(env, 'MCP_REQUEST_DEADLINE_MS', REQUEST_DEADLINE_MS),
+        fetchTimeoutMs: timeoutMs(env, 'MCP_FETCH_TIMEOUT_MS', FETCH_TIMEOUT_MS),
+        sessionTimeoutMs: timeoutMs(env, 'MCP_SESSION_TIMEOUT_MS', SESSION_TIMEOUT_MS),
     };
 }
 /** The resource this server protects: exactly <MCP_PUBLIC_URL>/mcp (Clokio matches it exactly). */
@@ -71,7 +99,6 @@ function metadataUrl(env) {
 }
 const SESSION_TTL_MS = 60_000;
 const SESSION_CACHE_MAX = 1_000;
-const SESSION_TIMEOUT_MS = 15_000;
 /**
  * Session answers by sha256(token). The value is only the session answer;
  * neither the token nor its hash is ever logged.
@@ -113,6 +140,7 @@ function bearerConfig(env, token, clientIp) {
         baseUrl: env.baseUrl,
         mode: 'admin',
         transport: 'http',
+        fetchTimeoutMs: env.fetchTimeoutMs ?? FETCH_TIMEOUT_MS,
         auth: { kind: 'bearer', token, internalSecret: env.internalSecret, ...(clientIp ? { clientIp } : {}) },
     };
 }
@@ -124,7 +152,9 @@ async function fetchSession(env, token, clientIp) {
             headers: { ...authHeaders(bearerConfig(env, token, clientIp)), Accept: 'application/json' },
             // Same reasoning as request(): a redirect would carry the bearer elsewhere.
             redirect: 'error',
-            signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
+            // Its own timeout only, not one request's deadline: concurrent
+            // requests of the same token share this call (createHttpHandler).
+            signal: AbortSignal.timeout(env.sessionTimeoutMs ?? SESSION_TIMEOUT_MS),
         });
     }
     catch (e) {
@@ -175,8 +205,10 @@ const REFUSAL_LOG_INTERVAL_MS = 60_000;
 let lastRefusalLog = 0;
 /**
  * One line, at most once a minute, when Clokio refuses a bearer at the session
- * check. Status only, never the token: a wrong MCP_INTERNAL_SECRET makes every
- * session check 401, and this line is how that is noticed.
+ * check. Status only, never the token. Expired tokens are refused all the
+ * time (the client then refreshes), so the line alone means nothing; a wrong
+ * MCP_INTERNAL_SECRET makes EVERY session check 401, and only that pattern
+ * points at the secret.
  */
 function logSessionRefused() {
     const now = Date.now();
@@ -184,7 +216,8 @@ function logSessionRefused() {
         return;
     lastRefusalLog = now;
     process.stderr.write('clokio-mcp: Clokio refused a bearer at the session check (HTTP 401). ' +
-        'If every request is refused, check MCP_INTERNAL_SECRET.\n');
+        'Expired tokens are normal and the client refreshes them; only if every request is refused, ' +
+        'check MCP_INTERNAL_SECRET.\n');
 }
 /**
  * What an error log line may say about a failure: its name and, for a network
@@ -357,6 +390,8 @@ function buildMcpServer(session, base) {
     else {
         registerAdminToolsets(server, { ...base, mode: 'admin' }, toolsetsForScopes(session.scopes));
     }
+    // A description that names a tool this connection lacks says so.
+    noteUnofferedToolMentions(server);
     return server;
 }
 /** The headers the transport needs; never the Authorization header. */
@@ -365,6 +400,9 @@ export function createHttpHandler(env) {
     const cache = new SessionCache();
     const tokenMisses = new MissLimiter(MISSES_PER_TOKEN);
     const ipMisses = new MissLimiter(MISSES_PER_IP);
+    /** The session check in flight per sha256(token): concurrent misses share it. */
+    const inflight = new Map();
+    const deadlineMs = env.requestDeadlineMs ?? REQUEST_DEADLINE_MS;
     const resourceMetadata = `resource_metadata="${metadataUrl(env)}"`;
     const metadata = {
         resource: resourceUrl(env),
@@ -375,49 +413,86 @@ export function createHttpHandler(env) {
     // request carried no credential). A token Clokio refused: invalid_token.
     const noToken = (res) => sendJson(res, 401, { error: 'unauthorized', error_description: 'A Clokio access token is required.' }, { 'WWW-Authenticate': `Bearer ${resourceMetadata}` });
     const invalidToken = (res) => sendJson(res, 401, { error: 'invalid_token', error_description: 'The access token is invalid or expired.' }, { 'WWW-Authenticate': `Bearer error="invalid_token", ${resourceMetadata}` });
-    async function handleMcp(req, res) {
-        // The bearer first: without one nothing of the body is read.
-        const token = bearerOf(req);
-        if (!token) {
-            discardRest(req, res);
-            return noToken(res);
-        }
+    /**
+     * One session check per token at a time: a miss that finds one in flight
+     * awaits it (no second call, no limiter count). The call counts against the
+     * token's miss limiter once it has an answer, unless that answer is 'error'
+     * (5xx, network, timeout): Clokio's trouble is not the token's fault.
+     */
+    function checkSession(key, token, clientIp) {
+        const pending = (async () => {
+            let answer;
+            try {
+                answer = await fetchSession(env, token, clientIp);
+            }
+            catch (e) {
+                answer = { kind: 'error', message: `Session check failed: ${errorTag(e)}` };
+            }
+            if (answer.kind !== 'error')
+                tokenMisses.hit(key);
+            if (answer.kind === 'unauthorized') {
+                cache.delete(key);
+                logSessionRefused();
+            }
+            else if (answer.kind === 'error') {
+                process.stderr.write(`clokio-mcp: session check failed: ${answer.message}\n`);
+            }
+            else {
+                cache.set(key, answer.session);
+                warnIfOutdated(answer.session);
+            }
+            return answer;
+        })().finally(() => inflight.delete(key));
+        inflight.set(key, pending);
+        return pending;
+    }
+    /**
+     * Everything after the bearer check, up to the answer. Nothing is written
+     * here: the caller writes the returned Answer only if the deadline has not
+     * passed. `signal` is the request's deadline; it aborts the tools' fetches
+     * and closes the McpServer (and its transport).
+     */
+    async function serveMcp(req, token, signal) {
         const read = await readBody(req);
         if (read.kind === 'too_large') {
-            discardRest(req, res);
-            return jsonRpcError(res, 413, 'Request body too large.', { Connection: 'close' });
+            return (r) => {
+                discardRest(req, r);
+                jsonRpcError(r, 413, 'Request body too large.', { Connection: 'close' });
+            };
         }
         const body = read.body;
         const clientIp = clientIpOf(req);
         const key = createHash('sha256').update(token).digest('hex');
         let session = cache.get(key);
         if (!session) {
-            // A cache miss costs a call to Clokio: limited per token AND per
-            // client IP. Both are asked before either counts, so a refusal by one
-            // spends nothing of the other.
-            const ipKey = clientIp ?? 'unknown';
-            const wait = Math.max(tokenMisses.wait(key), ipMisses.wait(ipKey));
-            if (wait)
-                return jsonRpcError(res, 429, 'Too many requests. Try again shortly.', { 'Retry-After': String(wait) });
-            tokenMisses.hit(key);
-            ipMisses.hit(ipKey);
-            const answer = await fetchSession(env, token, clientIp);
-            if (answer.kind === 'unauthorized') {
-                cache.delete(key);
-                logSessionRefused();
-                return invalidToken(res);
+            let pending = inflight.get(key);
+            if (!pending) {
+                // A cache miss costs a call to Clokio: limited per token AND per
+                // client IP. Both are asked before either counts, so a refusal by
+                // one spends nothing of the other. The token's count is taken when
+                // the answer is in (checkSession); one call is in flight per token,
+                // so the limit still holds.
+                const ipKey = clientIp ?? 'unknown';
+                const wait = Math.max(tokenMisses.wait(key), ipMisses.wait(ipKey));
+                if (wait)
+                    return (r) => jsonRpcError(r, 429, 'Too many requests. Try again shortly.', { 'Retry-After': String(wait) });
+                ipMisses.hit(ipKey);
+                pending = checkSession(key, token, clientIp);
             }
+            const answer = await pending;
+            if (answer.kind === 'unauthorized')
+                return invalidToken;
             if (answer.kind === 'error') {
-                process.stderr.write(`clokio-mcp: session check failed: ${answer.message}\n`);
-                return jsonRpcError(res, 503, 'Clokio is not reachable right now. Try again shortly.');
+                return (r) => jsonRpcError(r, 503, 'Clokio is not reachable right now. Try again shortly.');
             }
             session = answer.session;
-            cache.set(key, session);
-            warnIfOutdated(session);
         }
+        if (signal.aborted)
+            return () => undefined;
         let tokenRefused = false;
         const base = {
             ...bearerConfig(env, token, clientIp),
+            signal,
             onUnauthorized: () => {
                 tokenRefused = true;
             },
@@ -427,6 +502,10 @@ export function createHttpHandler(env) {
             sessionIdGenerator: undefined,
             enableJsonResponse: true,
         });
+        // The deadline closes the server and its transport at once, not after a
+        // stuck handleRequest (which then never settles: nothing awaits it).
+        const closeOnDeadline = () => void server.close().catch(() => undefined);
+        signal.addEventListener('abort', closeOnDeadline, { once: true });
         try {
             await server.connect(transport);
             const headers = new Headers();
@@ -448,17 +527,61 @@ export function createHttpHandler(env) {
             // is the only kind that cannot then happen twice.
             if (tokenRefused) {
                 cache.delete(key);
-                return invalidToken(res);
+                return invalidToken;
             }
             const out = {};
             response.headers.forEach((value, name) => {
                 out[name] = value;
             });
-            res.writeHead(response.status, out);
-            res.end(payload);
+            return (r) => {
+                r.writeHead(response.status, out);
+                r.end(payload);
+            };
         }
         finally {
+            signal.removeEventListener('abort', closeOnDeadline);
             await server.close().catch(() => undefined);
+        }
+    }
+    async function handleMcp(req, res) {
+        // The bearer first: without one nothing of the body is read.
+        const token = bearerOf(req);
+        if (!token) {
+            discardRest(req, res);
+            return noToken(res);
+        }
+        // The whole-request deadline. Node's requestTimeout bounds only receiving
+        // the request, not this handler, so a tool call Clokio never answers
+        // would otherwise hold the request open forever.
+        const deadline = new AbortController();
+        let timer;
+        const expired = new Promise((resolve) => {
+            timer = setTimeout(() => {
+                deadline.abort(new Error('request deadline'));
+                resolve('deadline');
+            }, deadlineMs);
+        });
+        const work = serveMcp(req, token, deadline.signal);
+        try {
+            const outcome = await Promise.race([work, expired]);
+            if (outcome !== 'deadline') {
+                outcome(res);
+                return;
+            }
+            // Whatever the abandoned work does later is never written (it may
+            // still reject when its aborted fetches surface).
+            work.catch(() => undefined);
+            process.stderr.write(`clokio-mcp: request deadline passed (${deadlineMs} ms), answered 504\n`);
+            if (!res.headersSent) {
+                discardRest(req, res);
+                jsonRpcError(res, 504, 'The request took too long and was stopped. Try again.', { Connection: 'close' });
+            }
+            else {
+                res.destroy();
+            }
+        }
+        finally {
+            clearTimeout(timer);
         }
     }
     return async function handle(req, res) {
@@ -500,14 +623,15 @@ export async function startHttpServer(env) {
                 res.end();
         });
     });
-    // Timeouts. requestTimeout bounds a whole request, the tool calls included:
-    // 120 s, above the session check (15 s) and the slowest expected tool (a
-    // large attachment download rendered inline, tens of seconds); a request
-    // still running then is cut. keepAliveTimeout 65 s outlives the 60 s idle
+    // Timeouts. requestTimeout (120 s) bounds only RECEIVING a request (its
+    // headers and body); it does not stop a handler that is still working.
+    // The handler is bounded by its own deadline (REQUEST_DEADLINE_MS, 110 s,
+    // handleMcp: 504 and every open Clokio fetch aborted), and each Clokio
+    // fetch by FETCH_TIMEOUT_MS (60 s). keepAliveTimeout 65 s outlives the 60 s idle
     // timeout common at proxies, so the proxy, never we, closes an idle
     // connection; headersTimeout must exceed it. maxRequestsPerSocket spreads
     // long-lived proxy connections across restarts.
-    server.requestTimeout = 120_000;
+    server.requestTimeout = SERVER_REQUEST_TIMEOUT_MS;
     server.keepAliveTimeout = 65_000;
     server.headersTimeout = 66_000;
     server.maxRequestsPerSocket = 1_000;

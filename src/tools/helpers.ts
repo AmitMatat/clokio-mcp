@@ -1,7 +1,7 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z, ZodRawShape } from 'zod';
-import { ClokioApiError, ClokioConfig, PATH_PARAMS, transportOf } from '../client.js';
+import { ClokioApiError, ClokioConfig, PATH_COMPANIONS, PATH_PARAMS, transportOf } from '../client.js';
 
 /**
  * A pre-built MCP result a handler may return instead of a plain value, for the
@@ -36,6 +36,32 @@ function isMcpContentResult(value: unknown): value is McpContentResult {
 
 /** Appended (HTTP mode) to a tool whose optional local file parameter was removed. */
 export const REMOTE_NO_LOCAL_FILES_NOTE = 'Local file parameters are not available on the remote connector.';
+
+/** Appended (HTTP mode) to a tool whose description names tools this connection does not offer. */
+export function remoteUnofferedToolsNote(names: string[]): string {
+  return `Not available on this connection: ${names.join(', ')}.`;
+}
+
+/** Every tool registerTool put on a server, with its description as registered. */
+const registeredTools = new WeakMap<McpServer, Map<string, { tool: RegisteredTool; description: string }>>();
+
+/**
+ * HTTP mode, once every toolset is registered: a description that sends the
+ * model to a tool this server did not register (withheld for needing local
+ * files, or outside the connection's scopes) gets a note naming those tools.
+ * Detected from the descriptions themselves (any `clokio_*` name that is not
+ * registered here), never from a hand-kept list. Call before connect(), so no
+ * list_changed notification is sent.
+ */
+export function noteUnofferedToolMentions(server: McpServer): void {
+  const tools = registeredTools.get(server);
+  if (!tools) return;
+  for (const [name, { tool, description }] of tools) {
+    const named = new Set(description.match(/\bclokio_[a-z0-9_]+\b/g) ?? []);
+    const missing = [...named].filter((n) => n !== name && !tools.has(n)).sort();
+    if (missing.length) tool.update({ description: `${description} ${remoteUnofferedToolsNote(missing)}` });
+  }
+}
 
 /**
  * Register one Clokio tool. The handler returns any JSON-serialisable value,
@@ -75,7 +101,11 @@ export function registerTool<S extends ZodRawShape>(
     if (present.some((key) => !def.schema[key].isOptional())) return;
     if (present.length) {
       schema = { ...def.schema };
-      for (const key of present) delete schema[key];
+      // A companion (overwrite) means nothing without its path parameter.
+      for (const key of present) {
+        delete schema[key];
+        for (const companion of PATH_COMPANIONS[key]) delete schema[companion];
+      }
       // The description may still mention the removed parameter; say once,
       // at the end, that it is not offered here.
       description = `${def.description} ${REMOTE_NO_LOCAL_FILES_NOTE}`;
@@ -126,7 +156,7 @@ export function registerTool<S extends ZodRawShape>(
       }
     };
 
-  server.registerTool(
+  const registered = server.registerTool(
     def.name,
     {
       description,
@@ -141,6 +171,9 @@ export function registerTool<S extends ZodRawShape>(
     // runtime shape is correct, so the cast is the pragmatic bridge.
     callback as any
   );
+  let tools = registeredTools.get(server);
+  if (!tools) registeredTools.set(server, (tools = new Map()));
+  tools.set(def.name, { tool: registered, description });
 }
 
 /**

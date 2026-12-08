@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ClokioApiError, PATH_PARAMS, transportOf } from '../client.js';
+import { ClokioApiError, PATH_COMPANIONS, PATH_PARAMS, transportOf } from '../client.js';
 export function mcpContent(content, isError = false) {
     return { __mcpContent: true, content, isError };
 }
@@ -11,6 +11,31 @@ function isMcpContentResult(value) {
 }
 /** Appended (HTTP mode) to a tool whose optional local file parameter was removed. */
 export const REMOTE_NO_LOCAL_FILES_NOTE = 'Local file parameters are not available on the remote connector.';
+/** Appended (HTTP mode) to a tool whose description names tools this connection does not offer. */
+export function remoteUnofferedToolsNote(names) {
+    return `Not available on this connection: ${names.join(', ')}.`;
+}
+/** Every tool registerTool put on a server, with its description as registered. */
+const registeredTools = new WeakMap();
+/**
+ * HTTP mode, once every toolset is registered: a description that sends the
+ * model to a tool this server did not register (withheld for needing local
+ * files, or outside the connection's scopes) gets a note naming those tools.
+ * Detected from the descriptions themselves (any `clokio_*` name that is not
+ * registered here), never from a hand-kept list. Call before connect(), so no
+ * list_changed notification is sent.
+ */
+export function noteUnofferedToolMentions(server) {
+    const tools = registeredTools.get(server);
+    if (!tools)
+        return;
+    for (const [name, { tool, description }] of tools) {
+        const named = new Set(description.match(/\bclokio_[a-z0-9_]+\b/g) ?? []);
+        const missing = [...named].filter((n) => n !== name && !tools.has(n)).sort();
+        if (missing.length)
+            tool.update({ description: `${description} ${remoteUnofferedToolsNote(missing)}` });
+    }
+}
 /**
  * Register one Clokio tool. The handler returns any JSON-serialisable value,
  * rendered as pretty JSON text. ClokioApiError becomes an isError tool result
@@ -40,8 +65,12 @@ export function registerTool(server, config, def) {
             return;
         if (present.length) {
             schema = { ...def.schema };
-            for (const key of present)
+            // A companion (overwrite) means nothing without its path parameter.
+            for (const key of present) {
                 delete schema[key];
+                for (const companion of PATH_COMPANIONS[key])
+                    delete schema[companion];
+            }
             // The description may still mention the removed parameter; say once,
             // at the end, that it is not offered here.
             description = `${def.description} ${REMOTE_NO_LOCAL_FILES_NOTE}`;
@@ -89,7 +118,7 @@ export function registerTool(server, config, def) {
             };
         }
     };
-    server.registerTool(def.name, {
+    const registered = server.registerTool(def.name, {
         description,
         inputSchema: schema,
         annotations: {
@@ -101,6 +130,10 @@ export function registerTool(server, config, def) {
     // CallToolResult return does not unify with under strict generics; the
     // runtime shape is correct, so the cast is the pragmatic bridge.
     callback);
+    let tools = registeredTools.get(server);
+    if (!tools)
+        registeredTools.set(server, (tools = new Map()));
+    tools.set(def.name, { tool: registered, description });
 }
 /**
  * 0.23.0 review: whether a YYYY-MM-DD string names a real calendar day.

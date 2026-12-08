@@ -380,6 +380,9 @@ Environment:
   variable is ignored. Clokio matches it exactly against its `mcp.resource_url`.
 - `CLOKIO_AUTH_SERVER`: the authorization server named in the metadata
   (default `https://app.clokio.io`).
+- `MCP_REQUEST_DEADLINE_MS`, `MCP_FETCH_TIMEOUT_MS`, `MCP_SESSION_TIMEOUT_MS`:
+  the timeouts below (defaults 110000, 60000, 15000; at most 115000). Only
+  tests need to change them.
 
 `CLOKIO_API_KEY`, `CLOKIO_EMPLOYEE_KEY`, `CLOKIO_DEFAULT_ACTOR` and
 `CLOKIO_TOOLSETS` are not read in this mode.
@@ -404,13 +407,15 @@ How a request is served:
   Clokio adds to every auth-layer refusal of a bearer): **HTTP 401** with
   `WWW-Authenticate: Bearer error="invalid_token", resource_metadata="..."`, so
   Claude refreshes the token. It is never a tool error text. A refusal at the
-  session check is logged (status only, at most once a minute), which is how a
-  wrong `MCP_INTERNAL_SECRET` shows up.
+  session check is logged (status only, at most once a minute). Expired tokens
+  make this line normal; only when every request is refused does it point at a
+  wrong `MCP_INTERNAL_SECRET`.
 - Any other 401 from a tool's API call (for example a clock-in with a wrong
   PIN) is a business answer: the tool returns it as error text, the HTTP
   status stays 200 and the session cache is kept.
-- Session-cache misses are limited per token (10 a minute, keyed on its
-  SHA-256) AND per client IP (600 a minute, since every Claude user arrives
+- Concurrent misses of one token share a single session check. Session-cache
+  misses are limited per token (10 a minute, keyed on its SHA-256; a check
+  that ends in a Clokio 5xx or network failure does not count) AND per client IP (600 a minute, since every Claude user arrives
   from a few shared Anthropic addresses); both must have room. Over either the
   answer is `429` with `Retry-After` and Clokio is not asked. Each limiter
   tracks at most 10,000 keys.
@@ -433,8 +438,10 @@ How a request is served:
   `whoami` are always there.
 - **Local-file tools are absent.** Tools that need a local path (uploads, the
   save-all download) are not registered, and optional `file_paths` /
-  `save_path` / `save_dir` parameters are removed; files come back inline
-  instead.
+  `save_path` / `save_dir` parameters are removed, with `overwrite` alongside
+  them; files come back inline instead. A tool description that names a tool
+  this connection does not offer (for example `clokio_upload_ticket_attachment`)
+  ends with a note naming it.
 - If Clokio's `min_mcp_version` is newer than this build, sessions are still
   served and one warning line is logged.
 
@@ -443,11 +450,17 @@ Client IP: the end user's IP is passed to Clokio as `X-Clokio-Mcp-Client-Ip`
 is `X-Real-IP` if present, else the socket address. Railway overwrites
 `X-Real-IP` with the real visitor, also behind Cloudflare. `CF-Connecting-IP`
 and `X-Forwarded-For` are never believed, because a client can send them
-itself. A value that is not an IP address is skipped.
+itself. A value that is not an IP address is skipped. After deploying, confirm
+that the client IP Clokio logs for MCP calls is the tester's real IP, not a
+Cloudflare edge address.
 
-Server timeouts: a request may run 120 s (the session check plus the slowest
-tool call), headers must arrive within 66 s, idle keep-alive connections close
-after 65 s, and a connection serves at most 1,000 requests.
+Timeouts: every Clokio fetch is aborted after 60 s (a tool call then gets an
+error text), and the session check after 15 s (`503`). A whole `POST /mcp` is
+cut at 110 s: the answer is `504` with a JSON-RPC error body (or the
+connection is closed if the answer had started), its open Clokio fetches are
+aborted and its MCP server is closed. Node's own `requestTimeout` (120 s) only
+bounds receiving the request. Headers must arrive within 66 s, idle keep-alive
+connections close after 65 s, and a connection serves at most 1,000 requests.
 
 Docker (Railway): the `Dockerfile` builds from source in two stages (dev
 dependencies for `tsc`, then a runtime image with production dependencies only,
