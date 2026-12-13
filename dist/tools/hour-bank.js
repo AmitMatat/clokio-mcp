@@ -82,7 +82,7 @@ export function registerHourBankTools(server, config) {
             starts_on: calendarDate('starts_on').optional().describe('YYYY-MM-DD, after the previous package\'s start and not in the future; default today'),
             quote_url: quoteUrl,
             note,
-            overage_decision: z.enum(['forgive', 'carry']).optional().describe('For the package being CLOSED: forgive waives its overage, carry moves it into the new package'),
+            overage_decision: z.enum(['forgive', 'carry']).optional().describe('For the package being CLOSED: forgive waives its overage, carry moves it into the new package. Not stored (nor is overage_note) when it is not over'),
             overage_note: overageNote,
         },
         handler: (args, cfg) => {
@@ -93,7 +93,7 @@ export function registerHourBankTools(server, config) {
     registerTool(server, config, {
         name: 'clokio_update_hour_package',
         mutates: true,
-        description: 'Edit a package of a project\'s hour bank; send only what changes. overage_decision (null clears it) and overage_note belong to a CLOSED package and say what happens to ITS overage. ' +
+        description: 'Edit a package of a project\'s hour bank; send only what changes. overage_decision (null clears it) and overage_note belong to a CLOSED package and say what happens to ITS overage; a note with no decision is a 422. ' +
             'Changing hours or starts_on moves hours between packages; an edit that leaves a closed package over with no decision is a 422 naming it: ask the user, never choose forgive or carry yourself. ' +
             'Answers {package, totals}. ' + NEEDS_WRITE,
         schema: {
