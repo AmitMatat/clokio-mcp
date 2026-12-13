@@ -68,7 +68,8 @@ export function entryTarget(e) {
 export function timeEntryLine(e, opts = {}) {
     const id = e?.id === undefined || e?.id === null ? '(no id: server older than 2026-10-16)' : `#${e.id}`;
     const task = entryTarget(e);
-    return `${id} ${e?.date ?? '-'} ${entryClock(e, opts)} ${e?.work_hour ?? 0}h | ${e?.employee_code ?? '-'} | ${task} | ${e?.description ?? ''}`;
+    const tags = Array.isArray(e?.tags) && e.tags.length ? ` | tags: ${e.tags.join(', ')}` : '';
+    return `${id} ${e?.date ?? '-'} ${entryClock(e, opts)} ${e?.work_hour ?? 0}h | ${e?.employee_code ?? '-'} | ${task} | ${e?.description ?? ''}${tags}`;
 }
 const ZONE_NOTE = "the person's CURRENT location zone, which clokio_update_time_entry reads date/start/end in (after a location change it may differ from where the entry was logged)";
 /**
@@ -531,8 +532,8 @@ export function registerAttendanceTools(server, config) {
         name: 'clokio_list_time_entries',
         description: 'Time-tracking entries in a date range. from and to are both REQUIRED (YYYY-MM-DD, to >= from), ' +
             'and to - from may be at most 92 days (93 calendar dates); a longer range is refused before any request, so split it yourself. ' +
-            'Optionally narrow to one person (employee_code) or one project (project_id). ' +
-            'Printed one line per entry with its id (for clokio_update_time_entry / clokio_delete_time_entry) and RUNNING for a timer still running. ' +
+            'Optionally narrow to one person (employee_code), one project (project_id) or one tag (tag: the whole tag, in any letter case, e.g. "meeting"). ' +
+            'Printed one line per entry with its id (for clokio_update_time_entry / clokio_delete_time_entry), its tags if any, and RUNNING for a timer still running. ' +
             "Times are LOCAL HH:MM in the person's current location zone (the zone clokio_update_time_entry reads), named once in the header, or on each row when the page mixes zones; " +
             'a server without local times (older than task #5808) prints UTC, and the header says so. Needs time_entries:read.',
         schema: {
@@ -541,6 +542,7 @@ export function registerAttendanceTools(server, config) {
             employee_code: employeeCodeArg,
             employee: employeeAliasArg,
             project_id: z.number().int().optional(),
+            tag: z.string().min(1).max(50).optional(),
             per_page: z.number().int().min(1).max(100).optional(),
         },
         handler: async (args, cfg) => {
@@ -552,6 +554,7 @@ export function registerAttendanceTools(server, config) {
                     to: args.to,
                     employee,
                     project_id: args.project_id,
+                    tag: args.tag,
                     per_page: args.per_page,
                 },
             }));
@@ -618,10 +621,11 @@ export function registerAttendanceTools(server, config) {
             'project_id (an active project of your organisation, or null to clear it; billable follows the project). ' +
             "On an entry that is on a task, project_id must be the task's own project: to move it elsewhere send task_id: null with it. " +
             'description (null or empty resets it to the task title, empty without a task), ' +
+            'tags (the WHOLE new list: read the current ones with clokio_list_time_entries, add or remove, send all; [] clears them; stored in lower case, at most 20), ' +
             'and/or the time: date (YYYY-MM-DD), start, end (HH:MM, LOCAL to that person) or duration_minutes (alone it keeps the start and sets the length; start alone moves the entry and keeps its length). ' +
             'Parts you leave out keep their current values. Checks: at most 16 hours, nothing in the future, never inside that person\'s RUNNING timer on the same task (with several timers allowed; with one timer at a time, any running timer); ' +
             'unlike clokio_log_time, an edit MAY overlap their finished entries (since 2026-11-03: undocumented time is recorded by lengthening an entry, so lengthen freely); an entry on an inactive project cannot change its time. ' +
-            'A RUNNING entry takes only task_id and description: stop it before changing its times (with several timers allowed, moving it onto a task that already runs a timer is refused 422). Entry ids come from clokio_list_time_entries. ' +
+            'A RUNNING entry takes only task_id, description and tags: stop it before changing its times (with several timers allowed, moving it onto a task that already runs a timer is refused 422). Entry ids come from clokio_list_time_entries. ' +
             'Needs time_entries:write.',
         schema: {
             id: z.number().int().positive().describe('The entry id (clokio_list_time_entries)'),
@@ -632,6 +636,7 @@ export function registerAttendanceTools(server, config) {
             end: z.string().regex(/^\d{2}:\d{2}$/, 'end must be HH:MM').optional().describe('HH:MM, local time. Not with duration_minutes'),
             duration_minutes: z.number().int().min(1).max(960).optional(),
             description: z.string().max(255).nullable().optional(),
+            tags: z.array(z.string().min(1).max(50)).max(200).optional().describe('The whole new list of tags; [] clears it'),
         },
         mutates: true,
         handler: async (args, cfg) => {

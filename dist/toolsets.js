@@ -11,6 +11,7 @@ import { registerCrmActivityTools } from './tools/crm-activities.js';
 import { registerCrmCustomerTools } from './tools/crm-customers.js';
 import { registerTodoTools } from './tools/todos.js';
 import { registerFormTools } from './tools/forms.js';
+import { registerHourBankTools } from './tools/hour-bank.js';
 import { withdrawTools } from './tools/helpers.js';
 /**
  * The optional tool groups a session can turn OFF.
@@ -25,7 +26,7 @@ import { withdrawTools } from './tools/helpers.js';
  * to resolve names to ids, so it is always registered. Naming a toolset that
  * does not exist is refused at startup rather than silently ignored.
  */
-export const OPTIONAL_TOOLSETS = ['tasks', 'employees', 'attendance', 'docs', 'tickets', 'invoices', 'crm', 'todos', 'forms'];
+export const OPTIONAL_TOOLSETS = ['tasks', 'employees', 'attendance', 'docs', 'tickets', 'invoices', 'crm', 'todos', 'forms', 'hour_bank'];
 export function selectedToolsets(raw = process.env.CLOKIO_TOOLSETS) {
     raw = raw?.trim();
     if (!raw) {
@@ -107,6 +108,9 @@ export function registerAdminToolsets(server, config, toolsets) {
     // Client forms (/api/v1/forms...): templates, forms on a project, actions, submissions. Acts as a person; never sends to a customer. Not in EMPLOYEE_TOOLSETS.
     if (toolsets.has('forms'))
         registerFormTools(server, config);
+    // A project's hour bank (/api/v1/projects/{id}/hour-bank). Acts as a person. Not in EMPLOYEE_TOOLSETS.
+    if (toolsets.has('hour_bank'))
+        registerHourBankTools(server, config);
 }
 /**
  * The CRM and My To-Do toolsets, which live on /api/v1 and act as a person.

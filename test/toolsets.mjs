@@ -43,7 +43,10 @@ check('tasks toolset DROPS employees', tasksOnly.names?.includes('clokio_list_em
 check('tasks toolset DROPS the time-logging tools', tasksOnly.names?.includes('clokio_log_time'), false);
 const attendanceOnly = listTools({ CLOKIO_TOOLSETS: 'attendance' });
 check('attendance toolset carries the four time-logging tools', ['clokio_log_time', 'clokio_start_timer', 'clokio_stop_timer', 'clokio_get_active_timer'].every((n) => attendanceOnly.names?.includes(n)), true);
-check('default registers 208 tools', all.names?.length, 208);
+check('default registers 213 tools', all.names?.length, 213);
+const bankOnly = listTools({ CLOKIO_TOOLSETS: 'hour_bank' });
+check('hour_bank toolset carries its five tools', bankOnly.names?.filter((n) => n.includes('_hour_')).length, 5);
+check('tasks toolset DROPS the hour bank', tasksOnly.names?.includes('clokio_get_hour_bank'), false);
 check('tasks toolset carries the project task summary', tasksOnly.names?.includes('clokio_get_project_task_summary'), true);
 check('tasks toolset registers 48 tools', tasksOnly.names?.length, 48);
 check('tasks toolset carries the project activity feed', tasksOnly.names?.includes('clokio_list_project_activity'), true);

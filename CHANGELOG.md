@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.48.0
+
+The hour bank of a project (Clokio task #8077). **Backend dependency:** deploy the Clokio backend branch
+`feature/hour-bank-api` first; an older backend answers 404 to the new tools, ignores `tag` on the time
+entries list (it returns every entry) and refuses `tags` on an edit (422).
+
+- New `hour_bank` toolset (needs `hour_bank:read` / `hour_bank:write`: in Full access, ticked on a key with
+  chosen permissions), acting as the key's person with what they see on the project's Hour bank tab:
+  `clokio_get_hour_bank`, `clokio_list_hour_bank_entries` (with `tag`), `clokio_get_hour_bank_report` (the
+  figures, or the client's PDF with `save_path`; figures only on the remote connector),
+  `clokio_add_hour_package`, `clokio_update_hour_package`. No delete: the web only.
+- `clokio_list_time_entries`: `tag`, and each line prints the entry's tags.
+- `clokio_update_time_entry`: `tags`, the whole new list of your own entry's tags.
+- 213 tools. Tests: `test/hour-bank-tools.mjs`.
+
 ## 0.47.0
 
 Remote mode for Claude's connectors (Claude web and mobile). **Backend dependency:** the Clokio backend

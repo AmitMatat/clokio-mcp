@@ -293,6 +293,11 @@ export async function downloadCrmFile(config, fileId, opts) {
 export async function downloadFormFile(config, instanceId, fileId, opts) {
     return downloadCustomerFile(config, `/forms/instances/${seg(instanceId)}/files/${seg(fileId)}`, opts);
 }
+/** Save the client's hour bank report, a PDF Clokio made (GET /api/v1/projects/{id}/hour-bank/report). */
+export async function downloadHourBankReport(config, projectId, query, opts) {
+    const { buffer, contentType, fileName, tooLarge } = await requestRawBytes(config, `/projects/${seg(projectId)}/hour-bank/report`, query);
+    return renderDownload(config, buffer, contentType, { ...opts, fileName, tooLarge });
+}
 /**
  * Inline task media (field report F1): the storage path of an image or
  * video pasted into a task's HTML, editor shape only, one file deep. It is

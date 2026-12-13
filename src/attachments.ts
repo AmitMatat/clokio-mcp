@@ -396,6 +396,21 @@ export async function downloadFormFile(
   return downloadCustomerFile(config, `/forms/instances/${seg(instanceId)}/files/${seg(fileId)}`, opts);
 }
 
+/** Save the client's hour bank report, a PDF Clokio made (GET /api/v1/projects/{id}/hour-bank/report). */
+export async function downloadHourBankReport(
+  config: ClokioConfig,
+  projectId: number,
+  query: { package_id?: number; tag?: string; names?: number },
+  opts: { savePath: string; overwrite?: boolean }
+): Promise<unknown> {
+  const { buffer, contentType, fileName, tooLarge } = await requestRawBytes(
+    config,
+    `/projects/${seg(projectId)}/hour-bank/report`,
+    query
+  );
+  return renderDownload(config, buffer, contentType, { ...opts, fileName, tooLarge });
+}
+
 /**
  * Inline task media (field report F1): the storage path of an image or
  * video pasted into a task's HTML, editor shape only, one file deep. It is
