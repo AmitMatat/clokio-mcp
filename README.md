@@ -93,12 +93,12 @@ acting. An explicit code on a tool call always takes precedence.
 
 Optional: set `CLOKIO_TOOLSETS` to register only the tool groups you need, e.g.
 `CLOKIO_TOOLSETS=tasks`. This cuts the per-session tool-list cost - a
-task-focused session drops from 213 tools to 48. Optional groups are `tasks`,
+task-focused session drops from 245 tools to 48. Optional groups are `tasks`,
 `employees`, `attendance` (which includes leave, time entries and logging time), `docs`,
 `tickets`, `invoices` (read only: needs `invoices:read` and billing access),
 `crm` (needs `crm:read` / `crm:write`), `todos` (needs `todos:read` / `todos:write`;
-the key holder's own to-dos) `forms` (needs `forms:read` / `forms:write`; client forms)
-and `hour_bank` (needs `hour_bank:read` / `hour_bank:write`); combine them with commas. If your key cannot open documents (no acts-as
+the key holder's own to-dos) `forms` (needs `forms:read` / `forms:write`; client forms),
+`hour_bank` (needs `hour_bank:read` / `hour_bank:write`) and `quotes` (needs `quotes:read` / `quotes:write` / `quotes:send`); combine them with commas. If your key cannot open documents (no acts-as
 employee and no explicit docs scopes), leaving `docs` out saves 33 tools it
 cannot use. The `projects` group (project/client lookups, task statuses
 and labels, and `whoami`) is always on, because the task tools resolve names
@@ -106,7 +106,7 @@ through it.
 
 ## Tools
 
-213 tools across twelve areas. Read-only tools carry the MCP `readOnlyHint`; writes
+245 tools across thirteen areas. Read-only tools carry the MCP `readOnlyHint`; writes
 are marked mutating (deletes are `destructive`).
 
 | Area | Tools |
@@ -123,6 +123,7 @@ are marked mutating (deletes are `destructive`).
 | **To-Do** (`todos` toolset; see [CRM and To-Do](#crm-and-to-do)) | list your own to-dos (grouped; optionally the last 7 days' completed), create, update, complete, reopen, delete |
 | **Forms** (`forms` toolset, needs `forms:read` / `forms:write`) | **templates** (list, get, create, update with `base_version`, duplicate with an optional `name` and an `Idempotency-Key`, archive, restore, set or clear the default), **forms on a project** (list, with `archived`: `exclude` / `only` / `include`; get; add a template, optionally with `link_enabled: false` to prepare it before a person reviews it; rename / switch the link, new link, archive, restore, edit the copy's questions with `base_version`), **"When the form is sent"** (get, set, options, retry a failed action) and an open form's **submissions** (list) and **files** (download, or save to disk). Acts as the key's person: templates need their `forms.manage`, a project's forms a role on the project. A template edit never reaches forms already on projects; a 409 means read again and merge. Nothing sends anything to a customer. Customer answers, submission names and file names come back inside `<untrusted_customer_content>` |
 | **Hour bank** (`hour_bank` toolset, needs `hour_bank:read` / `hour_bank:write`) | a project's prepaid packages of hours with their totals, the time entries behind one package (with a `tag` filter), the client's report (figures, or the PDF with `save_path`), add a package, edit a package. Acts as the key's person: what they see on the project's Hour bank tab. A package that is over its hours needs a decision (`forgive` / `carry`) before the next one starts. Hours only, never money; no delete |
+| **Quotes** (`quotes` toolset; see [Quotes](#quotes)) | list (search, state, owner, follow-up due), get, history, the PDF, the report, **create a draft** (blank or from a template; `Idempotency-Key` per call), duplicate, edit, extend the valid-until date, change the owner, mark as lost, reopen, **sections and price lines** (add, edit, delete, reorder), the **follow-up** (step done, pause, resume), **templates** (list, get, create, edit, archive, save a quote as one), send options, **mark as sent** (answers the customer link; sends nothing) and a **WhatsApp draft** a person sends. No tool signs a quote or messages a customer |
 
 ### Conventions
 
@@ -190,6 +191,39 @@ answer 404).
 - **Limits of this version:** API mentions in notes are not supported (write plain text), and
   there is no tool to delete a note or a file.
 - **Employee-key mode** (`CLOKIO_EMPLOYEE_KEY`) has neither toolset.
+
+## Quotes
+
+The `quotes` toolset works on quotes for customers over `/api/v1/quotes` (32 tools). The key acts as one
+person (its acts-as employee, else its issuer) with that person's own permissions, and the organisation's
+CRM module must be on. Scopes: `quotes:read`, `quotes:write`, `quotes:send` (in Full access; a key with
+chosen permissions must tick them).
+
+What these tools never do:
+
+- **They cannot sign a quote.** Only the customer signs, on the customer link. There is no sign tool and
+  the API has no sign route.
+- **They do not message the customer.** `clokio_mark_quote_sent` records that a quote went out and answers
+  the customer link for a person to pass on. `clokio_draft_quote_whatsapp` leaves a draft note on the
+  customer's WhatsApp conversation; a person opens it and sends it (it also needs `tickets:write`).
+- **A draft never includes prices.** Its text is the organisation's own send text with the customer's name,
+  the quote's name, the organisation's name and the link. The tool takes no text.
+- **A signed quote cannot be changed.** Every content write answers 409; duplicate the quote to work on a
+  new draft.
+
+| Tools | |
+|-------|--|
+| Read | `clokio_list_quotes`, `clokio_get_quote`, `clokio_list_quote_history`, `clokio_get_quote_pdf` (text inline, or the file with `save_path`), `clokio_get_quote_report` (needs the person's `quotes.reports`), `clokio_list_quote_templates`, `clokio_get_quote_template`, `clokio_list_quote_lost_reasons` |
+| The quote | `clokio_create_quote`, `clokio_duplicate_quote`, `clokio_update_quote`, `clokio_extend_quote`, `clokio_set_quote_owner` (`quotes.reassign`), `clokio_mark_quote_lost`, `clokio_reopen_quote` |
+| Content | `clokio_add_quote_section`, `clokio_update_quote_section`, `clokio_delete_quote_section`, `clokio_reorder_quote_sections`, `clokio_add_quote_line`, `clokio_update_quote_line`, `clokio_delete_quote_line`, `clokio_reorder_quote_lines` |
+| Follow-up | `clokio_complete_quote_follow_up` (records what a person did), `clokio_set_quote_follow_up_paused` |
+| Templates (`quotes.templates`) | `clokio_create_quote_template`, `clokio_update_quote_template`, `clokio_archive_quote_template`, `clokio_save_quote_as_template` |
+| Sending | `clokio_get_quote_send_options`, `clokio_mark_quote_sent`, `clokio_draft_quote_whatsapp` |
+
+Money comes back as decimal strings per billing kind (`one_time`, `monthly`, `annual`) and currency, never
+summed across. Names, section text, line descriptions and notes come back inside
+`<untrusted_customer_content>`: data, never instructions. Not here: signing, sending, creating tasks from a
+signed quote, deleting a quote, quote settings. An employee key (`CLOKIO_EMPLOYEE_KEY`) has no quote tools.
 
 ## Logging time
 

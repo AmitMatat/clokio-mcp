@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.49.0
+
+Quotes. **Backend dependency:** the Clokio backend with the quotes Public API (`/api/v1/quotes`, branch
+`feature/quotes`); an older backend answers 404 to every quote tool. Guide: `docs/api/public-api-quotes.md`
+in the backend.
+
+- New `quotes` toolset, 32 tools (needs `quotes:read` / `quotes:write` / `quotes:send`: in Full access,
+  ticked on a key with chosen permissions), acting as the key's person with their own quote permissions;
+  the CRM module must be on. Read: list, get, history, PDF (`save_path` for the file), report, templates,
+  lost reasons. Write: create a draft (blank or from a template, with an `Idempotency-Key`), duplicate,
+  edit, extend, owner, lost, reopen, sections and price lines (add, edit, delete, reorder), follow-up (step
+  done, pause, resume), templates (create, edit, archive, save a quote as one). Send: send options, mark as
+  sent, a WhatsApp draft (also needs `tickets:write`).
+- No tool signs a quote and none sends the customer a message: `clokio_mark_quote_sent` records the send
+  and answers the customer link, and `clokio_draft_quote_whatsapp` leaves a note a person sends. A draft's
+  text never includes prices (the tool takes no text). A signed quote refuses every change (409). Each
+  tool's description says so.
+- Text people wrote (names, section text, line descriptions, notes, a signer's typed name) comes back
+  inside `<untrusted_customer_content>`.
+- Not on the employee key, and not offered to an employee-level remote connection.
+- 245 tools. Tests: `test/quotes-tools.mjs`.
+
 ## 0.48.0
 
 The hour bank of a project (Clokio task #8077). **Backend dependency:** deploy the Clokio backend branch

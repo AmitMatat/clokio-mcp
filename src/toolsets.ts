@@ -21,6 +21,7 @@ import { registerCrmCustomerTools } from './tools/crm-customers.js';
 import { registerTodoTools } from './tools/todos.js';
 import { registerFormTools } from './tools/forms.js';
 import { registerHourBankTools } from './tools/hour-bank.js';
+import { registerQuoteTools } from './tools/quotes.js';
 import { withdrawTools } from './tools/helpers.js';
 
 /**
@@ -36,7 +37,7 @@ import { withdrawTools } from './tools/helpers.js';
  * to resolve names to ids, so it is always registered. Naming a toolset that
  * does not exist is refused at startup rather than silently ignored.
  */
-export const OPTIONAL_TOOLSETS = ['tasks', 'employees', 'attendance', 'docs', 'tickets', 'invoices', 'crm', 'todos', 'forms', 'hour_bank'] as const;
+export const OPTIONAL_TOOLSETS = ['tasks', 'employees', 'attendance', 'docs', 'tickets', 'invoices', 'crm', 'todos', 'forms', 'hour_bank', 'quotes'] as const;
 export type Toolset = (typeof OPTIONAL_TOOLSETS)[number];
 
 export function selectedToolsets(raw: string | undefined = process.env.CLOKIO_TOOLSETS): Set<Toolset> {
@@ -127,6 +128,9 @@ export function registerAdminToolsets(server: McpServer, config: ClokioConfig, t
   if (toolsets.has('forms')) registerFormTools(server, config);
   // A project's hour bank (/api/v1/projects/{id}/hour-bank). Acts as a person. Not in EMPLOYEE_TOOLSETS.
   if (toolsets.has('hour_bank')) registerHourBankTools(server, config);
+  // Quotes (/api/v1/quotes). Acts as a person, needs the CRM module. No tool signs a quote or sends the customer a message. Not in EMPLOYEE_TOOLSETS,
+  // and not in EMPLOYEE_LEVEL_V1_TOOLSETS: an employee-level remote connection's acting scopes do not include quotes:*.
+  if (toolsets.has('quotes')) registerQuoteTools(server, config);
 }
 
 /**

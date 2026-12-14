@@ -299,6 +299,14 @@ export async function downloadHourBankReport(config, projectId, query, opts) {
     return renderDownload(config, buffer, contentType, { ...opts, fileName, tooLarge });
 }
 /**
+ * A quote's document as a PDF (GET /api/v1/quotes/{id}/pdf). The document
+ * holds text staff and the customer wrote (names, section text, a signer's
+ * typed name), so inline text comes back inside the untrusted wrapper.
+ */
+export async function downloadQuotePdf(config, quoteId, opts) {
+    return downloadCustomerFile(config, `/quotes/${seg(quoteId)}/pdf`, { ...opts, fileName: 'quote.pdf' }, `${appUrlOf(config)}/quotes/${seg(quoteId)}`);
+}
+/**
  * Inline task media (field report F1): the storage path of an image or
  * video pasted into a task's HTML, editor shape only, one file deep. It is
  * matched ANYWHERE in the html, so `/tasks/media/<path>` and an old absolute

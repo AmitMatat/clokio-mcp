@@ -28,6 +28,7 @@ import { registerCrmCustomerTools } from '../dist/tools/crm-customers.js';
 import { registerTodoTools } from '../dist/tools/todos.js';
 import { registerFormTools } from '../dist/tools/forms.js';
 import { registerHourBankTools } from '../dist/tools/hour-bank.js';
+import { registerQuoteTools } from '../dist/tools/quotes.js';
 import { registerEmployeeIdentityTools, registerEmployeeModeTools } from '../dist/tools/employee.js';
 
 let fails = 0;
@@ -58,6 +59,7 @@ async function listTools(config, employee = false) {
     registerTodoTools(server, config);
     registerFormTools(server, config);
     registerHourBankTools(server, config);
+    registerQuoteTools(server, config);
   }
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 't', version: '0' });
