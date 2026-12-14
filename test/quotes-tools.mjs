@@ -194,6 +194,12 @@ for (const n of ['clokio_create_quote', 'clokio_update_quote', 'clokio_create_qu
   has(`${n}: the language follows the text`, run.tools[n]?.description, 'document_locale is read only');
 }
 
+// The customer link is the signing credential: the read tools say who gets it and that a null is not "no link".
+for (const n of ['clokio_get_quote', 'clokio_list_quotes']) {
+  has(`${n}: the link needs quotes:send`, run.tools[n]?.description, 'quotes:send');
+}
+has('clokio_get_quote: the link is a credential', run.tools.clokio_get_quote?.description, 'SIGNING credential');
+
 check('the scopes reach the toolset', [['quotes:read'], ['quotes:write'], ['quotes:send']].map((s) => [...toolsetsForScopes(s)]), [['quotes'], ['quotes'], ['quotes']]);
 check('an employee-level remote connection does not get quotes', EMPLOYEE_LEVEL_V1_TOOLSETS.includes('quotes'), false);
 

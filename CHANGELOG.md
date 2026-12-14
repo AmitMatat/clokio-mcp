@@ -17,6 +17,9 @@ in the backend.
   and answers the customer link, and `clokio_draft_quote_whatsapp` leaves a note a person sends. A draft's
   text never includes prices (the tool takes no text). A signed quote refuses every change (409). Each
   tool's description says so.
+- `customer_link` (the signing credential) is returned only to a key holding `quotes:send` whose person
+  holds `quotes.send`; with `quotes:read` alone it is `null` on every quote and list row. The quote PDF is
+  limited to 30 calls a minute per person (429).
 - Text people wrote (names, section text, line descriptions, notes, a signer's typed name) comes back
   inside `<untrusted_customer_content>`.
 - The document language is not an input. `document_locale` is returned on every quote and template and

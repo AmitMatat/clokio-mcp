@@ -21,7 +21,7 @@ const QUOTE = 'A quote is {id, number, name, status (draft|sent|signed), outcome
     'created_at, sent_at, sent_channel, signed_at, owner {employee_code, name}, customer {company, contact, lead, project}, lost, follow_up, views, ' +
     'sections [{id, title, type: text|pricing, body, is_visible, lines [{id, description, quantity, unit_price, currency, billing, is_optional, total}]}], ' +
     'totals [{billing, currency, total}], warnings {blocking, warnings}, signature, can, url, pdf_url, customer_link}. ' +
-    'Money is decimal strings per billing (one_time, monthly, annual) and currency: never add them across. customer_link is null while the quote is a draft. Times are UTC; valid_until is a local date.';
+    'Money is decimal strings per billing (one_time, monthly, annual) and currency: never add them across. customer_link is the SIGNING credential (whoever holds it can sign as the customer): null while the quote is a draft, and null unless the key holds quotes:send and its person quotes.send, so a null on a sent quote means this key may not read it, not that there is no link. Never paste it into a task, a note or a log; give it only to the person sending the quote. Times are UTC; valid_until is a local date.';
 const ANSWERS_QUOTE = ' Answers the quote after the change.';
 const quoteId = z.number().int().positive().describe('The quote id (clokio_list_quotes)');
 const sectionId = z.number().int().positive().describe('A section id of this quote (clokio_get_quote)');
@@ -104,7 +104,7 @@ export function registerQuoteTools(server, config) {
         description: 'List quotes, newest first, 50 a page: {data, meta {page, per_page, total, last_page, today}}. Filters: q (name, number, customer), status (draft, sent, signed, ' +
             'expired: sent and past valid_until, lost), owner_employee_code, followup_due (true: only quotes whose follow-up step is due). ' +
             'A row is {id, number, name, status, outcome, state, expired, customer_name, contact_name, is_lead, totals, line_without_price, valid_until, sent_at, signed_at, ' +
-            'lost_reason, follow_up, owner, url, customer_link}. Totals are per billing and currency: never add them across.' +
+            'lost_reason, follow_up, owner, url, customer_link}. customer_link is null on a draft and for a key without quotes:send (or a person without quotes.send). Totals are per billing and currency: never add them across.' +
             WRAPPED + NEEDS_READ,
         schema: {
             q: z.string().min(1).max(120).optional(),

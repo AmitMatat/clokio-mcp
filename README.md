@@ -206,6 +206,8 @@ What these tools never do:
 - **They do not message the customer.** `clokio_mark_quote_sent` records that a quote went out and answers
   the customer link for a person to pass on. `clokio_draft_quote_whatsapp` leaves a draft note on the
   customer's WhatsApp conversation; a person opens it and sends it (it also needs `tickets:write`).
+- **They do not hand out the customer link to a read-only key.** `customer_link` is the signing credential:
+  it is `null` on a draft, and `null` unless the key holds `quotes:send` and its person `quotes.send`.
 - **A draft never includes prices.** Its text is the organisation's own send text with the customer's name,
   the quote's name, the organisation's name and the link. The tool takes no text.
 - **The document language is not chosen.** `document_locale` (`he` / `en`) is returned on every quote and
