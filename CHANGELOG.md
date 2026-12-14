@@ -6,10 +6,10 @@ Quotes. **Backend dependency:** the Clokio backend with the quotes Public API (`
 `feature/quotes`); an older backend answers 404 to every quote tool. Guide: `docs/api/public-api-quotes.md`
 in the backend.
 
-- New `quotes` toolset, 32 tools (needs `quotes:read` / `quotes:write` / `quotes:send`: in Full access,
+- New `quotes` toolset, 33 tools (needs `quotes:read` / `quotes:write` / `quotes:send`: in Full access,
   ticked on a key with chosen permissions), acting as the key's person with their own quote permissions;
   the CRM module must be on. Read: list, get, history, PDF (`save_path` for the file), report, templates,
-  lost reasons. Write: create a draft (blank or from a template, with an `Idempotency-Key`), duplicate,
+  lost reasons, the item catalog. Write: create a draft (blank or from a template, with an `Idempotency-Key`), duplicate,
   edit, extend, owner, lost, reopen, sections and price lines (add, edit, delete, reorder), follow-up (step
   done, pause, resume), templates (create, edit, archive, save a quote as one). Send: send options, mark as
   sent, a WhatsApp draft (also needs `tickets:write`).
@@ -26,8 +26,14 @@ in the backend.
   follows the language the document is written in (its name, section titles, line descriptions and text):
   Hebrew when most of its letters are Hebrew, else English. No tool takes it (the API answers 422 when it is
   sent); to get a Hebrew document, write it in Hebrew.
+- Discounts and VAT: a price line takes `discount_type` (`percent` or `amount`) with `discount_value`,
+  `clokio_update_quote` takes the quote's own discount and its `vat_rate`, and every quote answers the
+  breakdown per billing kind and currency (`subtotal`, `discount`, `net`, `vat_rate`, `vat`, `total`). The
+  server computes all of it; the tools tell the model to read totals and never to invent a discount.
+- `clokio_list_quote_catalog`: the organisation's saved items a price line can start from (read only; the
+  catalog is managed in Settings > Quotes).
 - Not on the employee key, and not offered to an employee-level remote connection.
-- 245 tools. Tests: `test/quotes-tools.mjs`.
+- 246 tools. Tests: `test/quotes-tools.mjs`.
 
 ## 0.48.0
 

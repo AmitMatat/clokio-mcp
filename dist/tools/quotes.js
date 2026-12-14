@@ -17,11 +17,13 @@ const WRAPPED = ' Text people wrote (names, section text, line descriptions, not
 // The document language is never an input: the server derives it from the text (owner decision, 2026-12-14) and refuses it with a 422 when sent.
 const LANGUAGE = ' document_locale is read only: the language and direction of the document follow the language it is written in (its name, section titles, line descriptions and text), ' +
     'Hebrew when most of its letters are Hebrew, else English. To get a Hebrew document, write it in Hebrew.';
-const QUOTE = 'A quote is {id, number, name, status (draft|sent|signed), outcome (open|won|lost), state (draft|sent|signed|expired|lost), expired, document_locale, valid_until, content_version, ' +
+const QUOTE = 'A quote is {id, number, name, status (draft|sent|signed), outcome (open|won|lost), state (draft|sent|signed|expired|lost), expired, document_locale, valid_until, discount_type, discount_value, vat_rate, content_version, ' +
     'created_at, sent_at, sent_channel, signed_at, owner {employee_code, name}, customer {company, contact, lead, project}, lost, follow_up, views, ' +
-    'sections [{id, title, type: text|pricing, body, is_visible, lines [{id, description, quantity, unit_price, currency, billing, is_optional, total}]}], ' +
-    'totals [{billing, currency, total}], warnings {blocking, warnings}, signature, can, url, pdf_url, customer_link}. ' +
-    'Money is decimal strings per billing (one_time, monthly, annual) and currency: never add them across. customer_link is the SIGNING credential (whoever holds it can sign as the customer): null while the quote is a draft, and null unless the key holds quotes:send and its person quotes.send, so a null on a sent quote means this key may not read it, not that there is no link. Never paste it into a task, a note or a log; give it only to the person sending the quote. Times are UTC; valid_until is a local date.';
+    'sections [{id, title, type: text|pricing, body, is_visible, lines [{id, description, quantity, unit_price, currency, billing, is_optional, discount_type, discount_value, discount_amount, total}]}], ' +
+    'totals [{billing, currency, subtotal, discount, net, vat_rate, vat, total}], warnings {blocking, warnings}, signature, can, url, pdf_url, customer_link}. ' +
+    'Money is decimal strings per billing (one_time, monthly, annual) and currency: never add them across, and never compute a total yourself, the server does (read it from the answer). ' +
+    'A line\'s total is after its own discount. In a total: subtotal (the lines before discounts), discount (the lines\' and the quote\'s), net (before VAT), vat (at vat_rate; null: no VAT is calculated) and total (what the customer pays). ' +
+    'The quote\'s own discount as a percent comes off every total, as an amount off the first total only (one-time before monthly before annual). customer_link is the SIGNING credential (whoever holds it can sign as the customer): null while the quote is a draft, and null unless the key holds quotes:send and its person quotes.send, so a null on a sent quote means this key may not read it, not that there is no link. Never paste it into a task, a note or a log; give it only to the person sending the quote. Times are UTC; valid_until is a local date.';
 const ANSWERS_QUOTE = ' Answers the quote after the change.';
 const quoteId = z.number().int().positive().describe('The quote id (clokio_list_quotes)');
 const sectionId = z.number().int().positive().describe('A section id of this quote (clokio_get_quote)');
@@ -45,6 +47,8 @@ const lineFields = {
     currency: z.string().regex(/^[A-Za-z]{3}$/, 'currency must be a 3-letter code').optional().describe('Default: the organisation\'s quote currency'),
     billing: z.enum(['one_time', 'monthly', 'annual']).optional(),
     is_optional: z.boolean().optional().describe('An optional line is shown and left out of the totals'),
+    discount_type: z.enum(['percent', 'amount']).nullable().optional().describe('The line\'s own discount: percent of its amount, or a fixed amount off it. null, sent alone, removes the discount'),
+    discount_value: z.number().min(0).max(9999999999.99).nullable().optional().describe('With discount_type: 0 to 100 for a percent, an amount otherwise (up to 2 decimals). 0 or null removes the discount'),
 };
 const templateSections = z
     .array(z
@@ -169,6 +173,13 @@ export function registerQuoteTools(server, config) {
         handler: async (args, cfg) => renderQuote(await request(cfg, `/quotes/templates/${seg(args.id)}`)),
     });
     registerCrmTool(server, config, {
+        name: 'clokio_list_quote_catalog',
+        description: 'The organisation\'s saved items a price line can start from (the active ones, by name): {items: [{id, name, description, unit_price, currency, billing}]} (unit_price null: no price yet). ' +
+            'Read only: the catalog is managed in Settings > Quotes. To use an item, add a line with its values (clokio_add_quote_line); a line keeps no link to the item.' + NEEDS_READ,
+        schema: {},
+        handler: (_args, cfg) => request(cfg, '/quotes/catalog'),
+    });
+    registerCrmTool(server, config, {
         name: 'clokio_list_quote_lost_reasons',
         description: 'The reasons a quote may be marked lost with: {lost_reasons: [{id, name}]}. Read it before clokio_mark_quote_lost.' + NEEDS_READ,
         schema: {},
@@ -230,6 +241,8 @@ export function registerQuoteTools(server, config) {
         name: 'clokio_update_quote',
         mutates: true,
         description: 'Edit a quote\'s own fields; only what you send changes. A new customer replaces all of the quote\'s customer links; project_id null clears the project. ' +
+            'discount_type with discount_value is the whole quote\'s discount (after the lines\' own); vat_rate is the VAT percent added to each total (a new quote starts with the organisation\'s rate). ' +
+            'A discount and a VAT rate come from the user: never invent one. ' +
             'For sections and lines use the section and line tools; for the date clokio_extend_quote; for the owner clokio_set_quote_owner.' +
             LANGUAGE + SIGNED + ANSWERS_QUOTE + WRAPPED + NEEDS_WRITE,
         schema: {
@@ -237,6 +250,9 @@ export function registerQuoteTools(server, config) {
             name: quoteName.optional(),
             customer: customer.optional(),
             project_id: z.number().int().positive().nullable().optional().describe('A project of the quote\'s company; null clears it'),
+            discount_type: z.enum(['percent', 'amount']).nullable().optional().describe('percent: off every total. amount: a fixed sum off the first total only. null, sent alone, removes the discount'),
+            discount_value: z.number().min(0).max(9999999999.99).nullable().optional().describe('With discount_type: 0 to 100 for a percent, an amount otherwise. 0 or null removes the discount'),
+            vat_rate: z.number().min(0).max(100).nullable().optional().describe('The VAT percent, up to 2 decimals. null or 0: no VAT is calculated'),
         },
         handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}`, 'PATCH', atLeastOne(given(args, 'id'))),
     });
@@ -336,7 +352,8 @@ export function registerQuoteTools(server, config) {
     registerCrmTool(server, config, {
         name: 'clokio_add_quote_line',
         mutates: true,
-        description: 'Add a price line at the end of a PRICING section of a quote. Prices come from the user: never invent a price, a quantity or a currency. Answers {quote, line_id}.' +
+        description: 'Add a price line at the end of a PRICING section of a quote. Prices come from the user: never invent a price, a quantity, a currency or a discount ' +
+            '(clokio_list_quote_catalog lists the organisation\'s saved items and their prices). Answers {quote, line_id}.' +
             SIGNED + WRAPPED + NEEDS_WRITE,
         schema: { id: quoteId, section_id: sectionId, ...lineFields, description: lineFields.description.unwrap() },
         handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}/sections/${seg(args.section_id)}/lines`, 'POST', given(args, 'id', 'section_id')),

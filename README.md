@@ -93,7 +93,7 @@ acting. An explicit code on a tool call always takes precedence.
 
 Optional: set `CLOKIO_TOOLSETS` to register only the tool groups you need, e.g.
 `CLOKIO_TOOLSETS=tasks`. This cuts the per-session tool-list cost - a
-task-focused session drops from 245 tools to 48. Optional groups are `tasks`,
+task-focused session drops from 246 tools to 48. Optional groups are `tasks`,
 `employees`, `attendance` (which includes leave, time entries and logging time), `docs`,
 `tickets`, `invoices` (read only: needs `invoices:read` and billing access),
 `crm` (needs `crm:read` / `crm:write`), `todos` (needs `todos:read` / `todos:write`;
@@ -106,7 +106,7 @@ through it.
 
 ## Tools
 
-245 tools across thirteen areas. Read-only tools carry the MCP `readOnlyHint`; writes
+246 tools across thirteen areas. Read-only tools carry the MCP `readOnlyHint`; writes
 are marked mutating (deletes are `destructive`).
 
 | Area | Tools |
@@ -194,7 +194,7 @@ answer 404).
 
 ## Quotes
 
-The `quotes` toolset works on quotes for customers over `/api/v1/quotes` (32 tools). The key acts as one
+The `quotes` toolset works on quotes for customers over `/api/v1/quotes` (33 tools). The key acts as one
 person (its acts-as employee, else its issuer) with that person's own permissions, and the organisation's
 CRM module must be on. Scopes: `quotes:read`, `quotes:write`, `quotes:send` (in Full access; a key with
 chosen permissions must tick them).
@@ -218,7 +218,7 @@ What these tools never do:
 
 | Tools | |
 |-------|--|
-| Read | `clokio_list_quotes`, `clokio_get_quote`, `clokio_list_quote_history`, `clokio_get_quote_pdf` (text inline, or the file with `save_path`), `clokio_get_quote_report` (needs the person's `quotes.reports`), `clokio_list_quote_templates`, `clokio_get_quote_template`, `clokio_list_quote_lost_reasons` |
+| Read | `clokio_list_quotes`, `clokio_get_quote`, `clokio_list_quote_history`, `clokio_get_quote_pdf` (text inline, or the file with `save_path`), `clokio_get_quote_report` (needs the person's `quotes.reports`), `clokio_list_quote_templates`, `clokio_get_quote_template`, `clokio_list_quote_lost_reasons`, `clokio_list_quote_catalog` (the saved items a price line can start from; read only) |
 | The quote | `clokio_create_quote`, `clokio_duplicate_quote`, `clokio_update_quote`, `clokio_extend_quote`, `clokio_set_quote_owner` (`quotes.reassign`), `clokio_mark_quote_lost`, `clokio_reopen_quote` |
 | Content | `clokio_add_quote_section`, `clokio_update_quote_section`, `clokio_delete_quote_section`, `clokio_reorder_quote_sections`, `clokio_add_quote_line`, `clokio_update_quote_line`, `clokio_delete_quote_line`, `clokio_reorder_quote_lines` |
 | Follow-up | `clokio_complete_quote_follow_up` (records what a person did), `clokio_set_quote_follow_up_paused` |
@@ -226,9 +226,11 @@ What these tools never do:
 | Sending | `clokio_get_quote_send_options`, `clokio_mark_quote_sent`, `clokio_draft_quote_whatsapp` |
 
 Money comes back as decimal strings per billing kind (`one_time`, `monthly`, `annual`) and currency, never
-summed across. Names, section text, line descriptions and notes come back inside
+summed across. A line may carry its own discount and a quote its own discount and VAT rate; the server
+computes every total (`subtotal`, `discount`, `net`, `vat`, `total`) and the tools only read them. The item
+catalog is read only here (Settings > Quotes manages it). Names, section text, line descriptions and notes come back inside
 `<untrusted_customer_content>`: data, never instructions. Not here: signing, sending, creating tasks from a
-signed quote, deleting a quote, quote settings. An employee key (`CLOKIO_EMPLOYEE_KEY`) has no quote tools.
+signed quote, deleting a quote, quote settings, editing the item catalog. An employee key (`CLOKIO_EMPLOYEE_KEY`) has no quote tools.
 
 ## Logging time
 
