@@ -188,6 +188,12 @@ has('the draft sends nothing', run.tools.clokio_draft_quote_whatsapp?.descriptio
 has('mark sent sends nothing', run.tools.clokio_mark_quote_sent?.description, 'sends NOTHING to the customer');
 has('the draft names both scopes', run.tools.clokio_draft_quote_whatsapp?.description, 'quotes:send AND tickets:write');
 
+// The document language follows the text: no tool takes it (the API answers 422), every quote and template still shows it.
+check('no tool takes the document language', names.filter((n) => 'document_locale' in (run.tools[n]?.inputSchema?.properties ?? {})), []);
+for (const n of ['clokio_create_quote', 'clokio_update_quote', 'clokio_create_quote_template', 'clokio_update_quote_template']) {
+  has(`${n}: the language follows the text`, run.tools[n]?.description, 'document_locale is read only');
+}
+
 check('the scopes reach the toolset', [['quotes:read'], ['quotes:write'], ['quotes:send']].map((s) => [...toolsetsForScopes(s)]), [['quotes'], ['quotes'], ['quotes']]);
 check('an employee-level remote connection does not get quotes', EMPLOYEE_LEVEL_V1_TOOLSETS.includes('quotes'), false);
 

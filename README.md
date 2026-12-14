@@ -208,6 +208,9 @@ What these tools never do:
   customer's WhatsApp conversation; a person opens it and sends it (it also needs `tickets:write`).
 - **A draft never includes prices.** Its text is the organisation's own send text with the customer's name,
   the quote's name, the organisation's name and the link. The tool takes no text.
+- **The document language is not chosen.** `document_locale` (`he` / `en`) is returned on every quote and
+  template and follows the language the document is written in: Hebrew when most of its letters are
+  Hebrew, else English. No tool takes it; write the quote in Hebrew to get a Hebrew document.
 - **A signed quote cannot be changed.** Every content write answers 409; duplicate the quote to work on a
   new draft.
 

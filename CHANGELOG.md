@@ -19,6 +19,10 @@ in the backend.
   tool's description says so.
 - Text people wrote (names, section text, line descriptions, notes, a signer's typed name) comes back
   inside `<untrusted_customer_content>`.
+- The document language is not an input. `document_locale` is returned on every quote and template and
+  follows the language the document is written in (its name, section titles, line descriptions and text):
+  Hebrew when most of its letters are Hebrew, else English. No tool takes it (the API answers 422 when it is
+  sent); to get a Hebrew document, write it in Hebrew.
 - Not on the employee key, and not offered to an employee-level remote connection.
 - 245 tools. Tests: `test/quotes-tools.mjs`.
 
