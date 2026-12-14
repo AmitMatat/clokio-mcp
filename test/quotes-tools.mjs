@@ -224,6 +224,16 @@ check('update takes the discount pair and the VAT rate', ['discount_type', 'disc
 check('a line takes the discount pair, not a VAT rate', [['discount_type', 'discount_value'].every((k) => k in (run.tools.clokio_add_quote_line?.inputSchema?.properties ?? {})), 'vat_rate' in (run.tools.clokio_add_quote_line?.inputSchema?.properties ?? {})], [true, false]);
 check('the catalog is read only: no tool writes it', names.filter((n) => /catalog/.test(n)), ['clokio_list_quote_catalog']);
 
+// Customer choices and questions are read only: the tools say who chooses and that nobody here answers.
+has('get: the customer chooses optional lines', run.tools.clokio_get_quote?.description, 'No tool ticks an optional line');
+has('get: the chosen lines and what was left out', run.tools.clokio_get_quote?.description, 'is_selected');
+has('get: optional totals', run.tools.clokio_get_quote?.description, 'optional_totals');
+has('list: has_optional', run.tools.clokio_list_quotes?.description, 'has_optional');
+has('history: a question is a row', run.tools.clokio_list_quote_history?.description, 'type question');
+has('history: no tool answers a question', run.tools.clokio_list_quote_history?.description, 'No tool answers a question');
+check('no tool takes is_selected', names.filter((n) => 'is_selected' in (run.tools[n]?.inputSchema?.properties ?? {})), []);
+check('no tool asks or answers a question', names.filter((n) => /question|answer|ask/.test(n)), []);
+
 check('the scopes reach the toolset', [['quotes:read'], ['quotes:write'], ['quotes:send']].map((s) => [...toolsetsForScopes(s)]), [['quotes'], ['quotes'], ['quotes']]);
 check('an employee-level remote connection does not get quotes', EMPLOYEE_LEVEL_V1_TOOLSETS.includes('quotes'), false);
 

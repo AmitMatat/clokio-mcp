@@ -48,11 +48,13 @@ const LANGUAGE =
 const QUOTE =
   'A quote is {id, number, name, status (draft|sent|signed), outcome (open|won|lost), state (draft|sent|signed|expired|lost), expired, document_locale, valid_until, discount_type, discount_value, vat_rate, content_version, ' +
   'created_at, sent_at, sent_channel, signed_at, owner {employee_code, name}, customer {company, contact, lead, project}, lost, follow_up, views, ' +
-  'sections [{id, title, type: text|pricing, body, is_visible, lines [{id, description, quantity, unit_price, currency, billing, is_optional, discount_type, discount_value, discount_amount, total}]}], ' +
-  'totals [{billing, currency, subtotal, discount, net, vat_rate, vat, total}], warnings {blocking, warnings}, signature, can, url, pdf_url, customer_link}. ' +
+  'sections [{id, title, type: text|pricing, body, is_visible, lines [{id, description, quantity, unit_price, currency, billing, is_optional, is_selected, discount_type, discount_value, discount_amount, total}]}], ' +
+  'totals [{billing, currency, subtotal, discount, net, vat_rate, vat, total}], optional_totals [{billing, currency, total}], warnings {blocking, warnings}, signature, can, url, pdf_url, customer_link}. ' +
   'Money is decimal strings per billing (one_time, monthly, annual) and currency: never add them across, and never compute a total yourself, the server does (read it from the answer). ' +
   'A line\'s total is after its own discount. In a total: subtotal (the lines before discounts), discount (the lines\' and the quote\'s), net (before VAT), vat (at vat_rate; null: no VAT is calculated) and total (what the customer pays). ' +
-  'The quote\'s own discount as a percent comes off every total, as an amount off the first total only (one-time before monthly before annual). customer_link is the SIGNING credential (whoever holds it can sign as the customer): null while the quote is a draft, and null unless the key holds quotes:send and its person quotes.send, so a null on a sent quote means this key may not read it, not that there is no link. Never paste it into a task, a note or a log; give it only to the person sending the quote. Times are UTC; valid_until is a local date.';
+  'The quote\'s own discount as a percent comes off every total, as an amount off the first total only (one-time before monthly before annual). ' +
+  'An optional line (is_optional) is chosen by the CUSTOMER on the quote page before signing: it is in totals only once chosen (is_selected, read only, true only on a signed quote), and optional_totals is what the optional lines in no total would add (after their own discounts, before the quote\'s discount and VAT). No tool ticks an optional line. ' +
+  'customer_link is the SIGNING credential (whoever holds it can sign as the customer): null while the quote is a draft, and null unless the key holds quotes:send and its person quotes.send, so a null on a sent quote means this key may not read it, not that there is no link. Never paste it into a task, a note or a log; give it only to the person sending the quote. Times are UTC; valid_until is a local date.';
 
 const ANSWERS_QUOTE = ' Answers the quote after the change.';
 
@@ -80,7 +82,7 @@ const lineFields = {
   unit_price: z.number().min(0).max(9999999999.99).nullable().optional().describe('Up to 2 decimals; null is a line with no price yet'),
   currency: z.string().regex(/^[A-Za-z]{3}$/, 'currency must be a 3-letter code').optional().describe('Default: the organisation\'s quote currency'),
   billing: z.enum(['one_time', 'monthly', 'annual']).optional(),
-  is_optional: z.boolean().optional().describe('An optional line is shown and left out of the totals'),
+  is_optional: z.boolean().optional().describe('An optional line is offered to the customer, who chooses it on the quote page; it is in the totals only once chosen at signing'),
   discount_type: z.enum(['percent', 'amount']).nullable().optional().describe('The line\'s own discount: percent of its amount, or a fixed amount off it. null, sent alone, removes the discount'),
   discount_value: z.number().min(0).max(9999999999.99).nullable().optional().describe('With discount_type: 0 to 100 for a percent, an amount otherwise (up to 2 decimals). 0 or null removes the discount'),
 };
@@ -153,7 +155,7 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
     description:
       'List quotes, newest first, 50 a page: {data, meta {page, per_page, total, last_page, today}}. Filters: q (name, number, customer), status (draft, sent, signed, ' +
       'expired: sent and past valid_until, lost), owner_employee_code, followup_due (true: only quotes whose follow-up step is due). ' +
-      'A row is {id, number, name, status, outcome, state, expired, customer_name, contact_name, is_lead, totals, line_without_price, valid_until, sent_at, signed_at, ' +
+      'A row is {id, number, name, status, outcome, state, expired, customer_name, contact_name, is_lead, totals, line_without_price, has_optional (an optional line is in no total), valid_until, sent_at, signed_at, ' +
       'lost_reason, follow_up, owner, url, customer_link}. customer_link is null on a draft and for a key without quotes:send (or a person without quotes.send). Totals are per billing and currency: never add them across.' +
       WRAPPED + NEEDS_READ,
     schema: {
@@ -192,7 +194,8 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
     name: 'clokio_list_quote_history',
     description:
       'A quote\'s history, newest first: {events: [{id, type, at (UTC), actor {type: employee|customer|integration|system, employee}, text}]} ' +
-      '(created, edited, sent, viewed by the customer, signed, lost, reopened, owner changed, follow-up steps).' +
+      '(created, edited, sent, viewed by the customer, signed, lost, reopened, owner changed, follow-up steps, and type question: a question the customer sent from the quote page, their own words in text). ' +
+      'No tool answers a question or sends the customer anything: tell the quote\'s owner, a person replies.' +
       WRAPPED + NEEDS_READ,
     schema: { id: quoteId },
     handler: async (args, cfg) => renderQuote(await request(cfg, `/quotes/${seg(args.id)}/events`)),

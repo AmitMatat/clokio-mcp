@@ -20,6 +20,11 @@ in the backend.
 - `customer_link` (the signing credential) is returned only to a key holding `quotes:send` whose person
   holds `quotes.send`; with `quotes:read` alone it is `null` on every quote and list row. The quote PDF is
   limited to 30 calls a minute per person (429).
+- Customer choices and questions (read only): a line answers `is_selected` (an optional line the customer
+  ticked when signing), a quote `optional_totals` (what the optional lines in no total would add), a list
+  row `has_optional`, and `clokio_list_quote_history` includes `question` rows (a question the customer
+  sent from the quote page, wrapped as untrusted text). No tool ticks a line, answers a question or sends
+  the customer anything.
 - Text people wrote (names, section text, line descriptions, notes, a signer's typed name) comes back
   inside `<untrusted_customer_content>`.
 - The document language is not an input. `document_locale` is returned on every quote and template and
