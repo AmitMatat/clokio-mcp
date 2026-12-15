@@ -47,6 +47,8 @@ in the backend.
 - Designs: `clokio_list_quote_designs` (the looks a quote can have, with the organisation's colours and its
   default, read only), `design` on `clokio_create_quote`, `clokio_update_quote` and the two template writes,
   and `design` in every quote and template answer.
+  The list also holds the organisation's own designs (made in Settings > Quotes > Designs: `custom` true,
+  key `own-` and a number, `base` the built-in design it is drawn as), and `design` takes those keys too.
 
 ## 0.48.0
 

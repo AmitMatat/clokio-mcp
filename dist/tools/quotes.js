@@ -32,7 +32,8 @@ const sectionId = z.number().int().positive().describe('A section id of this quo
 const lineId = z.number().int().positive().describe('A line id of this quote (clokio_get_quote)');
 const templateId = z.number().int().positive().describe('A template id (clokio_list_quote_templates)');
 const quoteName = z.string().min(1).max(190);
-const designKey = z.enum(['clean', 'classic', 'modern', 'minimal', 'soft']);
+// A built-in design, or one of the organisation's own (own- and its number): any key of clokio_list_quote_designs.
+const designKey = z.string().regex(/^(clean|classic|modern|minimal|soft|own-[1-9][0-9]*)$/, 'A key of clokio_list_quote_designs: clean, classic, modern, minimal, soft, or one of the organisation\'s own (own- and its number)');
 const templateDesign = designKey.nullable().optional().describe('The look a quote made from this template starts with: a key of clokio_list_quote_designs. null: the organisation\'s default');
 const customer = z
     .object({ kind: z.enum(['company', 'contact', 'lead']), id: z.number().int().positive() })
@@ -189,8 +190,8 @@ export function registerQuoteTools(server, config) {
     });
     registerCrmTool(server, config, {
         name: 'clokio_list_quote_designs',
-        description: 'The looks a quote can have: {designs: [{key, name, primary, secondary, own_colors, is_default}]}. primary and secondary are the two colours (#rrggbb) the organisation draws the design in ' +
-            '(its own where own_colors is true); is_default marks the design a new quote starts with. Read only: the colours and the default are set in Settings > Quotes. ' +
+        description: 'The looks a quote can have: {designs: [{key, name, base, primary, secondary, custom, own_colors, is_default}]}: the built-in designs, then the organisation\'s own (custom true, key own- and its number, base the built-in design it is drawn as). primary and secondary are the two colours (#rrggbb) the organisation draws the design in ' +
+            '(its own where own_colors is true); is_default marks the design a new quote starts with. Read only: own designs, the colours and the default are made in Settings > Quotes. ' +
             'A quote takes a design by its key (design on clokio_create_quote and clokio_update_quote); a signed quote keeps the design and colours it was signed with.' + NEEDS_READ,
         schema: {},
         handler: (_args, cfg) => request(cfg, '/quotes/designs'),

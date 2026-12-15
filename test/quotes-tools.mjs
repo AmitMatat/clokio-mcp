@@ -100,7 +100,8 @@ const run = await runTools({
     ['clokio_get_quote_summary', {}], // 63
     ['clokio_list_quote_designs', {}], // 64
     ['clokio_update_quote', { id: 128, design: 'modern' }], // 65
-    ['clokio_create_quote_template', { name: 'Styled', design: 'soft' }], // 66
+    ['clokio_create_quote_template', { name: 'Styled', design: 'own-12' }], // 66: one of the organisation's own designs
+    ['clokio_update_quote', { id: 128, design: 'own-0x' }], // 67: not a key, refused before any request
   ],
   respond(hit) {
     if (hit.path.endsWith('/pdf')) {
@@ -193,7 +194,8 @@ has('get: the breakdown is plain', got, '"vat": "684.00"');
 
 check('designs', req(run.hits.length - 3), ['GET', '/quotes/designs', '', null]);
 check('update: a design', req(run.hits.length - 2), ['PATCH', '/quotes/128', '', { design: 'modern' }]);
-check('template: a design', req(run.hits.length - 1), ['POST', '/quotes/templates', '', { name: 'Styled', design: 'soft' }]);
+check('template: an own design', req(run.hits.length - 1), ['POST', '/quotes/templates', '', { name: 'Styled', design: 'own-12' }]);
+check('a design that is no key is refused here', run.errored(67), true);
 
 // The tools: 35 of them, the annotations, and the four plain statements.
 const names = Object.keys(run.tools).filter((n) => n.includes('quote'));
