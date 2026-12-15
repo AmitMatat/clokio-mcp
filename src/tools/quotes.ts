@@ -52,7 +52,7 @@ const QUOTE =
   'totals [{billing, currency, subtotal, discount, net, vat_rate, vat, total}], optional_totals [{billing, currency, total}], warnings {blocking, warnings}, signature, can, url, pdf_url, customer_link}. ' +
   'Money is decimal strings per billing (one_time, monthly, annual) and currency: never add them across, and never compute a total yourself, the server does (read it from the answer). ' +
   'A line\'s total is after its own discount. In a total: subtotal (the lines before discounts), discount (the lines\' and the quote\'s), net (before VAT), vat (at vat_rate; null: no VAT is calculated) and total (what the customer pays). ' +
-  'The quote\'s own discount as a percent comes off every total, as an amount off the first total only (one-time before monthly before annual). ' +
+  'The quote\'s own discount as a percent comes off every total, as an amount off one total only, the first total of the quote as offered (one-time before monthly before annual), which an optional line the customer ticks never moves. ' +
   'An optional line (is_optional) is chosen by the CUSTOMER on the quote page before signing: it is in totals only once chosen (is_selected, read only, true only on a signed quote), and optional_totals is what the optional lines in no total would add (after their own discounts, before the quote\'s discount and VAT). No tool ticks an optional line. ' +
   'customer_link is the SIGNING credential (whoever holds it can sign as the customer): null while the quote is a draft, and null unless the key holds quotes:send and its person quotes.send, so a null on a sent quote means this key may not read it, not that there is no link. Never paste it into a task, a note or a log; give it only to the person sending the quote. Times are UTC; valid_until is a local date.';
 
@@ -341,7 +341,7 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
       name: quoteName.optional(),
       customer: customer.optional(),
       project_id: z.number().int().positive().nullable().optional().describe('A project of the quote\'s company; null clears it'),
-      discount_type: z.enum(['percent', 'amount']).nullable().optional().describe('percent: off every total. amount: a fixed sum off the first total only. null, sent alone, removes the discount'),
+      discount_type: z.enum(['percent', 'amount']).nullable().optional().describe('percent: off every total. amount: a fixed sum off the first total of the quote as offered only. null, sent alone, removes the discount'),
       discount_value: z.number().min(0).max(9999999999.99).nullable().optional().describe('With discount_type: 0 to 100 for a percent, an amount otherwise. 0 or null removes the discount'),
       vat_rate: z.number().min(0).max(100).nullable().optional().describe('The VAT percent, up to 2 decimals. null or 0: no VAT is calculated'),
     },
