@@ -197,15 +197,15 @@ check('update: a design', req(run.hits.length - 2), ['PATCH', '/quotes/128', '',
 check('template: an own design', req(run.hits.length - 1), ['POST', '/quotes/templates', '', { name: 'Styled', design: 'own-12' }]);
 check('a design that is no key is refused here', run.errored(67), true);
 
-// The tools: 35 of them, the annotations, and the four plain statements.
+// The tools: 43 of them, the annotations, and the four plain statements.
 const names = Object.keys(run.tools).filter((n) => n.includes('quote'));
-check('35 quote tools', names.length, 35);
+check('43 quote tools', names.length, 43);
 // "designs" (the looks list, a read) holds the letters of "sign" and signs nothing.
 check('no tool signs', names.filter((n) => /(?<!de)sign/i.test(n)), []);
 check('no tool is named as a send to the customer', names.filter((n) => /(^|_)(send|email|message)(_|$)/.test(n) && n !== 'clokio_get_quote_send_options'), []);
-const READS = ['clokio_list_quotes', 'clokio_get_quote', 'clokio_list_quote_history', 'clokio_get_quote_pdf', 'clokio_list_quote_templates', 'clokio_get_quote_template', 'clokio_list_quote_lost_reasons', 'clokio_list_quote_catalog', 'clokio_list_quote_designs', 'clokio_get_quote_report', 'clokio_get_quote_summary', 'clokio_get_quote_send_options'];
+const READS = ['clokio_list_quotes', 'clokio_get_quote', 'clokio_list_quote_history', 'clokio_get_quote_pdf', 'clokio_list_quote_templates', 'clokio_get_quote_template', 'clokio_list_quote_lost_reasons', 'clokio_list_quote_catalog', 'clokio_list_quote_text_blocks', 'clokio_get_quote_task_options', 'clokio_list_quote_designs', 'clokio_get_quote_report', 'clokio_get_quote_summary', 'clokio_get_quote_send_options'];
 check('reads are read only, the rest are not', names.filter((n) => run.tools[n]?.annotations?.readOnlyHint).sort(), [...READS].sort());
-check('deletes are destructive', names.filter((n) => run.tools[n]?.annotations?.destructiveHint).sort(), ['clokio_delete_quote_line', 'clokio_delete_quote_section']);
+check('deletes are destructive', names.filter((n) => run.tools[n]?.annotations?.destructiveHint).sort(), ['clokio_delete_quote_catalog_item', 'clokio_delete_quote_line', 'clokio_delete_quote_section', 'clokio_delete_quote_text_block']);
 for (const n of names) {
   has(`${n}: cannot sign`, run.tools[n]?.description, 'cannot sign a quote');
   has(`${n}: never messages the customer`, run.tools[n]?.description, 'never send the customer a message');
@@ -235,7 +235,7 @@ has('get: totals are read, never computed', run.tools.clokio_get_quote?.descript
 has('update: a discount is never invented', run.tools.clokio_update_quote?.description, 'never invent one');
 check('update takes the discount pair and the VAT rate', ['discount_type', 'discount_value', 'vat_rate'].every((k) => k in (run.tools.clokio_update_quote?.inputSchema?.properties ?? {})), true);
 check('a line takes the discount pair, not a VAT rate', [['discount_type', 'discount_value'].every((k) => k in (run.tools.clokio_add_quote_line?.inputSchema?.properties ?? {})), 'vat_rate' in (run.tools.clokio_add_quote_line?.inputSchema?.properties ?? {})], [true, false]);
-check('the catalog is read only: no tool writes it', names.filter((n) => /catalog/.test(n)), ['clokio_list_quote_catalog']);
+// The catalog and the text blocks are written by their own tools (test/quotes-library-tools.mjs).
 
 // Customer choices and questions are read only: the tools say who chooses and that nobody here answers.
 has('get: the customer chooses optional lines', run.tools.clokio_get_quote?.description, 'No tool ticks an optional line');
@@ -245,7 +245,7 @@ has('list: has_optional', run.tools.clokio_list_quotes?.description, 'has_option
 has('history: a question is a row', run.tools.clokio_list_quote_history?.description, 'type question');
 has('history: no tool answers a question', run.tools.clokio_list_quote_history?.description, 'No tool answers a question');
 check('no tool takes is_selected', names.filter((n) => 'is_selected' in (run.tools[n]?.inputSchema?.properties ?? {})), []);
-check('no tool asks or answers a question', names.filter((n) => /question|answer|ask/.test(n)), []);
+check('no tool asks or answers a question', names.filter((n) => /question|answer|(?<!t)ask/.test(n)), []);
 
 // The pipeline figures: a filter and a read, nothing else.
 check('list: expiring soon', [h.at(-5)?.path, h.at(-5)?.query], ['/quotes', { expiring: '1' }]);

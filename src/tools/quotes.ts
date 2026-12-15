@@ -13,6 +13,8 @@
  *    answers the link; clokio_draft_quote_whatsapp leaves a note a person
  *    sends from the conversation);
  *  - put a price in a draft's text.
+ * Tasks from a signed quote (clokio_create_quote_tasks) are internal work:
+ * they change no quote and tell the customer nothing.
  * And a signed quote refuses every change (409): the server's rule, stated
  * on each write so a model does not try.
  */
@@ -88,6 +90,17 @@ const lineFields = {
   is_optional: z.boolean().optional().describe('An optional line is offered to the customer, who chooses it on the quote page; it is in the totals only once chosen at signing'),
   discount_type: z.enum(['percent', 'amount']).nullable().optional().describe('The line\'s own discount: percent of its amount, or a fixed amount off it. null, sent alone, removes the discount'),
   discount_value: z.number().min(0).max(9999999999.99).nullable().optional().describe('With discount_type: 0 to 100 for a percent, an amount otherwise (up to 2 decimals). 0 or null removes the discount'),
+};
+
+const catalogItemId = z.number().int().positive().describe('A catalog item id (clokio_list_quote_catalog)');
+
+const catalogFields = {
+  name: z.string().min(1).max(190).optional().describe('The item\'s name: the description of a line made from it'),
+  description: z.string().max(1000).nullable().optional().describe('A note for staff about the item; null clears it'),
+  unit_price: z.number().min(0).max(9999999999.99).nullable().optional().describe('Up to 2 decimals; null is an item with no price yet'),
+  currency: z.string().regex(/^[A-Za-z]{3}$/, 'currency must be a 3-letter code').optional().describe('Default: the organisation\'s quote currency'),
+  billing: z.enum(['one_time', 'monthly', 'annual']).optional().describe('Default one_time'),
+  is_active: z.boolean().optional().describe('false: kept but no longer suggested'),
 };
 
 const templateSections = z
@@ -245,9 +258,31 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
     name: 'clokio_list_quote_catalog',
     description:
       'The organisation\'s saved items a price line can start from (the active ones, by name): {items: [{id, name, description, unit_price, currency, billing}]} (unit_price null: no price yet). ' +
-      'Read only: the catalog is managed in Settings > Quotes. To use an item, add a line with its values (clokio_add_quote_line); a line keeps no link to the item.' + NEEDS_READ,
+      'include_inactive true lists the switched-off items too, each with is_active (needs the person\'s quotes.templates, 403 otherwise). ' +
+      'To use an item, add a line with its values (clokio_add_quote_line); a line keeps no link to the item. The catalog is changed with clokio_add_quote_catalog_item, ' +
+      'clokio_update_quote_catalog_item and clokio_delete_quote_catalog_item.' + WRAPPED + NEEDS_READ,
+    schema: { include_inactive: z.boolean().optional().describe('true: also the items switched off (needs quotes.templates)') },
+    handler: async (args, cfg) => renderQuote(await request(cfg, '/quotes/catalog', { query: args.include_inactive ? { include_inactive: 1 } : undefined })),
+  });
+
+  registerCrmTool(server, config, {
+    name: 'clokio_list_quote_text_blocks',
+    description:
+      'The organisation\'s saved text blocks (payment terms, warranty and the like), by title: {text_blocks: [{id, title, body}]} (body is HTML). ' +
+      'To use one in a quote, clokio_add_quote_section with text_block_id: the section gets a COPY of the text and keeps no link to the block.' + WRAPPED + NEEDS_READ,
     schema: {},
-    handler: (_args, cfg) => request(cfg, '/quotes/catalog'),
+    handler: async (_args, cfg) => renderQuote(await request(cfg, '/quotes/text-blocks')),
+  });
+
+  registerCrmTool(server, config, {
+    name: 'clokio_get_quote_task_options',
+    description:
+      'What clokio_create_quote_tasks needs for one quote: {signed, projects: [{id, name, suggested}], line_titles, max_tasks, created}. signed false: tasks cannot be created yet (only a signed quote). ' +
+      'projects are the projects where the acting person may create a task (suggested: the quote\'s own project); line_titles are the task titles mode per_line would make; ' +
+      'created is how many tasks were already created from this quote.' + WRAPPED + ACTS +
+      ' Needs quotes:read AND tasks:read, the person\'s quotes.manage and tasks.create, and the Projects module (403 otherwise).' + NEVER,
+    schema: { id: quoteId },
+    handler: async (args, cfg) => renderQuote(await request(cfg, `/quotes/${seg(args.id)}/task-options`)),
   });
 
   registerCrmTool(server, config, {
@@ -429,10 +464,19 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
     name: 'clokio_add_quote_section',
     mutates: true,
     description:
-      'Add a section at the end of a quote: a text section (body is HTML) or a pricing section (then add lines with clokio_add_quote_line). Answers {quote, section_id}.' +
+      'Add a section at the end of a quote: a text section (body is HTML), a pricing section (then add lines with clokio_add_quote_line), or a COPY of a saved text block ' +
+      '(text_block_id from clokio_list_quote_text_blocks: a text section holding the block\'s text; then send no type and no body, and title only to override the block\'s). ' +
+      'Without text_block_id, title and type are required. Answers {quote, section_id}.' +
       SIGNED + WRAPPED + NEEDS_WRITE,
-    schema: { id: quoteId, ...sectionFields, title: sectionFields.title.unwrap(), type: sectionFields.type.unwrap() },
-    handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}/sections`, 'POST', given(args, 'id')),
+    schema: { id: quoteId, ...sectionFields, text_block_id: z.number().int().positive().optional().describe('A saved text block (clokio_list_quote_text_blocks) to copy in as a text section') },
+    handler: (args, cfg) => {
+      if (args.text_block_id !== undefined) {
+        if (args.type !== undefined || args.body !== undefined) throw new Error('With text_block_id send no type and no body: the section holds the block\'s text.');
+      } else if (args.title === undefined || args.type === undefined) {
+        throw new Error('Give title and type, or text_block_id.');
+      }
+      return send(cfg, `/quotes/${seg(args.id)}/sections`, 'POST', given(args, 'id'));
+    },
   });
 
   registerCrmTool(server, config, {
@@ -556,6 +600,86 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
   });
 
   // ------------------------------------------------------------------- send
+
+  // ------------------------------------------ the catalog and the text blocks
+
+  registerCrmTool(server, config, {
+    name: 'clokio_add_quote_catalog_item',
+    mutates: true,
+    description:
+      'Add an item to the organisation\'s catalog (Settings > Quotes > Item catalog): what a price line can start from. Prices come from the user: never invent a price, a currency or a billing. ' +
+      'Answers {item: {id, name, description, unit_price, currency, billing, is_active}}. Changes no quote.' + WRAPPED + NEEDS_TEMPLATES,
+    schema: { ...catalogFields, name: catalogFields.name.unwrap() },
+    handler: (args, cfg) => send(cfg, '/quotes/catalog', 'POST', given(args)),
+  });
+
+  registerCrmTool(server, config, {
+    name: 'clokio_update_quote_catalog_item',
+    mutates: true,
+    description:
+      'Edit a catalog item; only what you send changes. is_active false stops it being suggested (true brings it back). Prices come from the user: never invent one. ' +
+      'Quotes that already used the item keep their lines unchanged. Answers {item}.' + WRAPPED + NEEDS_TEMPLATES,
+    schema: { item_id: catalogItemId, ...catalogFields },
+    handler: (args, cfg) => send(cfg, `/quotes/catalog/${seg(args.item_id)}`, 'PATCH', atLeastOne(given(args, 'item_id'))),
+  });
+
+  registerCrmTool(server, config, {
+    name: 'clokio_delete_quote_catalog_item',
+    mutates: 'destructive',
+    description:
+      'Delete a catalog item for good (to only stop suggesting it, clokio_update_quote_catalog_item with is_active false). Quotes that used the item keep their lines. Answers {deleted, id}.' +
+      NEEDS_TEMPLATES,
+    schema: { item_id: catalogItemId },
+    handler: (args, cfg) => send(cfg, `/quotes/catalog/${seg(args.item_id)}`, 'DELETE'),
+  });
+
+  registerCrmTool(server, config, {
+    name: 'clokio_save_quote_text_block',
+    mutates: true,
+    description:
+      'Save a text for reuse in quotes (payment terms, warranty): a title and an HTML body (sanitised on the server, images and other media are removed). ' +
+      'Answers {text_block: {id, title, body}}. Changes no quote; a block cannot be edited, delete it and save it again.' + WRAPPED + NEEDS_TEMPLATES,
+    schema: {
+      title: z.string().min(1).max(190).describe('The block\'s title, and the heading of a section made from it'),
+      body: z.string().min(1).max(200000).describe('HTML, as a text section\'s body'),
+    },
+    handler: (args, cfg) => send(cfg, '/quotes/text-blocks', 'POST', given(args)),
+  });
+
+  registerCrmTool(server, config, {
+    name: 'clokio_delete_quote_text_block',
+    mutates: 'destructive',
+    description: 'Delete a saved text block for good. Quotes that used it keep their sections. Answers {deleted, id}.' + NEEDS_TEMPLATES,
+    schema: { block_id: z.number().int().positive().describe('A text block id (clokio_list_quote_text_blocks)') },
+    handler: (args, cfg) => send(cfg, `/quotes/text-blocks/${seg(args.block_id)}`, 'DELETE'),
+  });
+
+  // ------------------------------------------------ tasks from a signed quote
+
+  registerCrmTool(server, config, {
+    name: 'clokio_create_quote_tasks',
+    mutates: true,
+    description:
+      'Create tasks in a project from a SIGNED quote (422 on any other quote): mode one makes one task named after the quote, mode per_line one task per priced line the customer signed for ' +
+      '(clokio_get_quote_task_options lists the projects, the titles and how many were already created). All or none. The tasks are created by the acting person; ' +
+      'a task links to the quote and never carries a price. The quote itself is not changed, and the customer is told nothing. Only when the user asks for it: signing creates no task by itself. ' +
+      'Answers {quote, tasks: [{id, title, task_url}]}. ' + RETRY_SAFE + WRAPPED + ACTS +
+      ' Needs quotes:write AND tasks:write, the person\'s quotes.manage and tasks.create, and the Projects module (403 otherwise).' + NEVER,
+    schema: {
+      id: quoteId,
+      project_id: z.number().int().positive().describe('A project from clokio_get_quote_task_options'),
+      mode: z.enum(['one', 'per_line']),
+      assignee_employee_code: employeeCode.optional().describe('Who the tasks are assigned to; default nobody'),
+      idempotency_key: createKey,
+    },
+    handler: (args, cfg) =>
+      crmCreate(cfg, `/quotes/${seg(args.id)}/tasks`, given(args, 'id', 'idempotency_key'), {
+        key: args.idempotency_key,
+        label: 'Task',
+        idOf: (res) => res?.data?.tasks?.[0]?.id,
+        render: renderQuote,
+      }),
+  });
 
   registerCrmTool(server, config, {
     name: 'clokio_get_quote_send_options',

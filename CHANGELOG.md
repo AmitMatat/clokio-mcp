@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.50.0
+
+Quotes: the item catalog, saved text blocks and tasks from a signed quote. **Backend dependency:** the
+backend's quotes Public API with `/quotes/catalog` writes, `/quotes/text-blocks` and `/quotes/{id}/tasks`
+(branch `feature/quotes`); an older backend answers 404 or 405 to the new tools.
+
+- The item catalog can be written: `clokio_add_quote_catalog_item`, `clokio_update_quote_catalog_item`
+  (`is_active: false` keeps an item but stops suggesting it) and `clokio_delete_quote_catalog_item`, for a
+  person with `quotes.templates`. `clokio_list_quote_catalog` takes `include_inactive` (the same permission)
+  and wraps item names as untrusted text. Prices come from the user, never from the model.
+- Saved text blocks: `clokio_list_quote_text_blocks`, `clokio_save_quote_text_block`,
+  `clokio_delete_quote_text_block`, and `text_block_id` on `clokio_add_quote_section` (a text section holding
+  a copy of the block; `title` and `type` are then not needed, and `type` / `body` are refused before any
+  request).
+- Tasks from a signed quote: `clokio_get_quote_task_options` (`quotes:read` and `tasks:read`) and
+  `clokio_create_quote_tasks` (`quotes:write` and `tasks:write`, the person's `tasks.create`, the Projects
+  module; one task or one per signed line, with an `Idempotency-Key`). A task links to the quote and never
+  carries a price; the quote is not changed and the customer is told nothing.
+- Still no tool signs a quote or sends the customer a message.
+- 256 tools (43 in `quotes`). Tests: `test/quotes-library-tools.mjs`.
+
 ## 0.49.0
 
 Quotes. **Backend dependency:** the Clokio backend with the quotes Public API (`/api/v1/quotes`, branch
