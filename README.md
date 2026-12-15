@@ -93,7 +93,7 @@ acting. An explicit code on a tool call always takes precedence.
 
 Optional: set `CLOKIO_TOOLSETS` to register only the tool groups you need, e.g.
 `CLOKIO_TOOLSETS=tasks`. This cuts the per-session tool-list cost - a
-task-focused session drops from 247 tools to 48. Optional groups are `tasks`,
+task-focused session drops from 248 tools to 48. Optional groups are `tasks`,
 `employees`, `attendance` (which includes leave, time entries and logging time), `docs`,
 `tickets`, `invoices` (read only: needs `invoices:read` and billing access),
 `crm` (needs `crm:read` / `crm:write`), `todos` (needs `todos:read` / `todos:write`;
@@ -106,7 +106,7 @@ through it.
 
 ## Tools
 
-247 tools across thirteen areas. Read-only tools carry the MCP `readOnlyHint`; writes
+248 tools across thirteen areas. Read-only tools carry the MCP `readOnlyHint`; writes
 are marked mutating (deletes are `destructive`).
 
 | Area | Tools |
@@ -194,7 +194,7 @@ answer 404).
 
 ## Quotes
 
-The `quotes` toolset works on quotes for customers over `/api/v1/quotes` (34 tools). The key acts as one
+The `quotes` toolset works on quotes for customers over `/api/v1/quotes` (35 tools). The key acts as one
 person (its acts-as employee, else its issuer) with that person's own permissions, and the organisation's
 CRM module must be on. Scopes: `quotes:read`, `quotes:write`, `quotes:send` (in Full access; a key with
 chosen permissions must tick them).

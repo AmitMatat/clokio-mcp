@@ -46,7 +46,7 @@ const LANGUAGE =
   'Hebrew when most of its letters are Hebrew, else English. To get a Hebrew document, write it in Hebrew.';
 
 const QUOTE =
-  'A quote is {id, number, name, status (draft|sent|signed), outcome (open|won|lost), state (draft|sent|signed|expired|lost), expired, document_locale, valid_until, discount_type, discount_value, vat_rate, content_version, ' +
+  'A quote is {id, number, name, status (draft|sent|signed), outcome (open|won|lost), state (draft|sent|signed|expired|lost), expired, document_locale, design, valid_until, discount_type, discount_value, vat_rate, content_version, ' +
   'created_at, sent_at, sent_channel, signed_at, owner {employee_code, name}, customer {company, contact, lead, project}, lost, follow_up, views, ' +
   'sections [{id, title, type: text|pricing, body, is_visible, lines [{id, description, quantity, unit_price, currency, billing, is_optional, is_selected, discount_type, discount_value, discount_amount, total}]}], ' +
   'totals [{billing, currency, subtotal, discount, net, vat_rate, vat, total}], optional_totals [{billing, currency, total}], warnings {blocking, warnings}, signature, can, url, pdf_url, customer_link}. ' +
@@ -63,6 +63,8 @@ const sectionId = z.number().int().positive().describe('A section id of this quo
 const lineId = z.number().int().positive().describe('A line id of this quote (clokio_get_quote)');
 const templateId = z.number().int().positive().describe('A template id (clokio_list_quote_templates)');
 const quoteName = z.string().min(1).max(190);
+const designKey = z.enum(['clean', 'classic', 'modern', 'minimal', 'soft']);
+const templateDesign = designKey.nullable().optional().describe('The look a quote made from this template starts with: a key of clokio_list_quote_designs. null: the organisation\'s default');
 
 const customer = z
   .object({ kind: z.enum(['company', 'contact', 'lead']), id: z.number().int().positive() })
@@ -248,6 +250,16 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
   });
 
   registerCrmTool(server, config, {
+    name: 'clokio_list_quote_designs',
+    description:
+      'The looks a quote can have: {designs: [{key, name, primary, secondary, own_colors, is_default}]}. primary and secondary are the two colours (#rrggbb) the organisation draws the design in ' +
+      '(its own where own_colors is true); is_default marks the design a new quote starts with. Read only: the colours and the default are set in Settings > Quotes. ' +
+      'A quote takes a design by its key (design on clokio_create_quote and clokio_update_quote); a signed quote keeps the design and colours it was signed with.' + NEEDS_READ,
+    schema: {},
+    handler: (_args, cfg) => request(cfg, '/quotes/designs'),
+  });
+
+  registerCrmTool(server, config, {
     name: 'clokio_list_quote_lost_reasons',
     description: 'The reasons a quote may be marked lost with: {lost_reasons: [{id, name}]}. Read it before clokio_mark_quote_lost.' + NEEDS_READ,
     schema: {},
@@ -300,6 +312,7 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
       owner_employee_code: employeeCode.optional().describe('Default: the acting person'),
       valid_until: calendarDate('valid_until').optional().describe('YYYY-MM-DD, not in the past; default from the organisation\'s settings'),
       project_id: z.number().int().positive().optional().describe('A project of the quote\'s company that the person may see'),
+      design: designKey.optional().describe('The look of the customer\'s page and the PDF: a key of clokio_list_quote_designs. Default: the template\'s, else the organisation\'s'),
       idempotency_key: createKey,
     },
     handler: (args, cfg) =>
@@ -344,6 +357,7 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
       discount_type: z.enum(['percent', 'amount']).nullable().optional().describe('percent: off every total. amount: a fixed sum off the first total of the quote as offered only. null, sent alone, removes the discount'),
       discount_value: z.number().min(0).max(9999999999.99).nullable().optional().describe('With discount_type: 0 to 100 for a percent, an amount otherwise. 0 or null removes the discount'),
       vat_rate: z.number().min(0).max(100).nullable().optional().describe('The VAT percent, up to 2 decimals. null or 0: no VAT is calculated'),
+      design: designKey.optional().describe('The look of the customer\'s page and the PDF: a key of clokio_list_quote_designs'),
     },
     handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}`, 'PATCH', atLeastOne(given(args, 'id'))),
   });
@@ -506,7 +520,7 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
     description:
       'Create a quote template: a name and sections [{title, type: text|pricing, body, is_visible, lines}] (lines on pricing sections only). Answers {template}.' +
       LANGUAGE + WRAPPED + NEEDS_TEMPLATES,
-    schema: { name: quoteName, sections: templateSections.optional() },
+    schema: { name: quoteName, sections: templateSections.optional(), design: templateDesign },
     handler: (args, cfg) => send(cfg, '/quotes/templates', 'POST', given(args)),
   });
 
@@ -517,7 +531,7 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
       'Edit a quote template. name changes when sent; sections, when sent, REPLACES the template\'s whole content (read it first with ' +
       'clokio_get_quote_template and send every section you want kept). Quotes already made from the template do not change. Answers {template}.' +
       LANGUAGE + WRAPPED + NEEDS_TEMPLATES,
-    schema: { id: templateId, name: quoteName.optional(), sections: templateSections.optional() },
+    schema: { id: templateId, name: quoteName.optional(), sections: templateSections.optional(), design: templateDesign },
     handler: (args, cfg) => send(cfg, `/quotes/templates/${seg(args.id)}`, 'PUT', atLeastOne(given(args, 'id'))),
   });
 

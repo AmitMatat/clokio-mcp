@@ -98,6 +98,9 @@ const run = await runTools({
     // the pipeline figures (the last two requests sent)
     ['clokio_list_quotes', { expiring: true }], // 62
     ['clokio_get_quote_summary', {}], // 63
+    ['clokio_list_quote_designs', {}], // 64
+    ['clokio_update_quote', { id: 128, design: 'modern' }], // 65
+    ['clokio_create_quote_template', { name: 'Styled', design: 'soft' }], // 66
   ],
   respond(hit) {
     if (hit.path.endsWith('/pdf')) {
@@ -175,8 +178,8 @@ check('add line: with its discount', req(44), ['POST', '/quotes/128/sections/302
 check('update line: a null type alone removes the discount', req(45), ['PATCH', '/quotes/128/lines/911', '', { discount_type: null }]);
 check('update: a null VAT rate is sent as null', req(46), ['PATCH', '/quotes/128', '', { vat_rate: null }]);
 for (let i = 59; i <= 61; i++) check(`call ${i} is refused locally`, run.errored(i), true);
-check('nothing else was sent', h.length, 49);
-check('no request ever went to a sign path', h.some((x) => /sign/i.test(x.path)), false);
+check('nothing else was sent', h.length, 52);
+check('no request ever went to a sign path', h.some((x) => /(?<!de)sign/i.test(x.path)), false);
 
 // What people wrote comes back wrapped; staff and figures do not.
 const got = run.text(2);
@@ -188,12 +191,17 @@ has('get: the owner is plain', got, '"name": "Dana Levi"');
 has('get: a total is plain', got, '"total": "4484.00"');
 has('get: the breakdown is plain', got, '"vat": "684.00"');
 
-// The tools: 33 of them, the annotations, and the four plain statements.
+check('designs', req(run.hits.length - 3), ['GET', '/quotes/designs', '', null]);
+check('update: a design', req(run.hits.length - 2), ['PATCH', '/quotes/128', '', { design: 'modern' }]);
+check('template: a design', req(run.hits.length - 1), ['POST', '/quotes/templates', '', { name: 'Styled', design: 'soft' }]);
+
+// The tools: 35 of them, the annotations, and the four plain statements.
 const names = Object.keys(run.tools).filter((n) => n.includes('quote'));
-check('34 quote tools', names.length, 34);
-check('no tool signs', names.filter((n) => /sign/i.test(n)), []);
+check('35 quote tools', names.length, 35);
+// "designs" (the looks list, a read) holds the letters of "sign" and signs nothing.
+check('no tool signs', names.filter((n) => /(?<!de)sign/i.test(n)), []);
 check('no tool is named as a send to the customer', names.filter((n) => /(^|_)(send|email|message)(_|$)/.test(n) && n !== 'clokio_get_quote_send_options'), []);
-const READS = ['clokio_list_quotes', 'clokio_get_quote', 'clokio_list_quote_history', 'clokio_get_quote_pdf', 'clokio_list_quote_templates', 'clokio_get_quote_template', 'clokio_list_quote_lost_reasons', 'clokio_list_quote_catalog', 'clokio_get_quote_report', 'clokio_get_quote_summary', 'clokio_get_quote_send_options'];
+const READS = ['clokio_list_quotes', 'clokio_get_quote', 'clokio_list_quote_history', 'clokio_get_quote_pdf', 'clokio_list_quote_templates', 'clokio_get_quote_template', 'clokio_list_quote_lost_reasons', 'clokio_list_quote_catalog', 'clokio_list_quote_designs', 'clokio_get_quote_report', 'clokio_get_quote_summary', 'clokio_get_quote_send_options'];
 check('reads are read only, the rest are not', names.filter((n) => run.tools[n]?.annotations?.readOnlyHint).sort(), [...READS].sort());
 check('deletes are destructive', names.filter((n) => run.tools[n]?.annotations?.destructiveHint).sort(), ['clokio_delete_quote_line', 'clokio_delete_quote_section']);
 for (const n of names) {
@@ -238,8 +246,8 @@ check('no tool takes is_selected', names.filter((n) => 'is_selected' in (run.too
 check('no tool asks or answers a question', names.filter((n) => /question|answer|ask/.test(n)), []);
 
 // The pipeline figures: a filter and a read, nothing else.
-check('list: expiring soon', [h.at(-2)?.path, h.at(-2)?.query], ['/quotes', { expiring: '1' }]);
-check('summary: a GET with no query and no body', req(h.length - 1), ['GET', '/quotes/summary', '', null]);
+check('list: expiring soon', [h.at(-5)?.path, h.at(-5)?.query], ['/quotes', { expiring: '1' }]);
+check('summary: a GET with no query and no body', req(h.length - 4), ['GET', '/quotes/summary', '', null]);
 check('summary takes no argument', Object.keys(run.tools.clokio_get_quote_summary?.inputSchema?.properties ?? {}), []);
 has('summary: money is never added across', run.tools.clokio_get_quote_summary?.description, 'never add them across');
 has('summary: the report figures need quotes.reports', run.tools.clokio_get_quote_summary?.description, 'null unless the person holds quotes.reports');
