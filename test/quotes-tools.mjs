@@ -95,6 +95,9 @@ const run = await runTools({
     ['clokio_update_quote', { id: 128, vat_rate: 101 }], // 59
     ['clokio_add_quote_line', { id: 128, section_id: 302, description: 'x', discount_type: 'half', discount_value: 5 }], // 60
     ['clokio_update_quote', { id: 128, discount_value: -1 }], // 61
+    // the pipeline figures (the last two requests sent)
+    ['clokio_list_quotes', { expiring: true }], // 62
+    ['clokio_get_quote_summary', {}], // 63
   ],
   respond(hit) {
     if (hit.path.endsWith('/pdf')) {
@@ -172,7 +175,7 @@ check('add line: with its discount', req(44), ['POST', '/quotes/128/sections/302
 check('update line: a null type alone removes the discount', req(45), ['PATCH', '/quotes/128/lines/911', '', { discount_type: null }]);
 check('update: a null VAT rate is sent as null', req(46), ['PATCH', '/quotes/128', '', { vat_rate: null }]);
 for (let i = 59; i <= 61; i++) check(`call ${i} is refused locally`, run.errored(i), true);
-check('nothing else was sent', h.length, 47);
+check('nothing else was sent', h.length, 49);
 check('no request ever went to a sign path', h.some((x) => /sign/i.test(x.path)), false);
 
 // What people wrote comes back wrapped; staff and figures do not.
@@ -187,10 +190,10 @@ has('get: the breakdown is plain', got, '"vat": "684.00"');
 
 // The tools: 33 of them, the annotations, and the four plain statements.
 const names = Object.keys(run.tools).filter((n) => n.includes('quote'));
-check('33 quote tools', names.length, 33);
+check('34 quote tools', names.length, 34);
 check('no tool signs', names.filter((n) => /sign/i.test(n)), []);
 check('no tool is named as a send to the customer', names.filter((n) => /(^|_)(send|email|message)(_|$)/.test(n) && n !== 'clokio_get_quote_send_options'), []);
-const READS = ['clokio_list_quotes', 'clokio_get_quote', 'clokio_list_quote_history', 'clokio_get_quote_pdf', 'clokio_list_quote_templates', 'clokio_get_quote_template', 'clokio_list_quote_lost_reasons', 'clokio_list_quote_catalog', 'clokio_get_quote_report', 'clokio_get_quote_send_options'];
+const READS = ['clokio_list_quotes', 'clokio_get_quote', 'clokio_list_quote_history', 'clokio_get_quote_pdf', 'clokio_list_quote_templates', 'clokio_get_quote_template', 'clokio_list_quote_lost_reasons', 'clokio_list_quote_catalog', 'clokio_get_quote_report', 'clokio_get_quote_summary', 'clokio_get_quote_send_options'];
 check('reads are read only, the rest are not', names.filter((n) => run.tools[n]?.annotations?.readOnlyHint).sort(), [...READS].sort());
 check('deletes are destructive', names.filter((n) => run.tools[n]?.annotations?.destructiveHint).sort(), ['clokio_delete_quote_line', 'clokio_delete_quote_section']);
 for (const n of names) {
@@ -233,6 +236,14 @@ has('history: a question is a row', run.tools.clokio_list_quote_history?.descrip
 has('history: no tool answers a question', run.tools.clokio_list_quote_history?.description, 'No tool answers a question');
 check('no tool takes is_selected', names.filter((n) => 'is_selected' in (run.tools[n]?.inputSchema?.properties ?? {})), []);
 check('no tool asks or answers a question', names.filter((n) => /question|answer|ask/.test(n)), []);
+
+// The pipeline figures: a filter and a read, nothing else.
+check('list: expiring soon', [h.at(-2)?.path, h.at(-2)?.query], ['/quotes', { expiring: '1' }]);
+check('summary: a GET with no query and no body', req(h.length - 1), ['GET', '/quotes/summary', '', null]);
+check('summary takes no argument', Object.keys(run.tools.clokio_get_quote_summary?.inputSchema?.properties ?? {}), []);
+has('summary: money is never added across', run.tools.clokio_get_quote_summary?.description, 'never add them across');
+has('summary: the report figures need quotes.reports', run.tools.clokio_get_quote_summary?.description, 'null unless the person holds quotes.reports');
+has('list: the expiry fields', run.tools.clokio_list_quotes?.description, 'expires_in_days');
 
 check('the scopes reach the toolset', [['quotes:read'], ['quotes:write'], ['quotes:send']].map((s) => [...toolsetsForScopes(s)]), [['quotes'], ['quotes'], ['quotes']]);
 check('an employee-level remote connection does not get quotes', EMPLOYEE_LEVEL_V1_TOOLSETS.includes('quotes'), false);

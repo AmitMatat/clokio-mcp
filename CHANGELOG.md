@@ -6,7 +6,7 @@ Quotes. **Backend dependency:** the Clokio backend with the quotes Public API (`
 `feature/quotes`); an older backend answers 404 to every quote tool. Guide: `docs/api/public-api-quotes.md`
 in the backend.
 
-- New `quotes` toolset, 33 tools (needs `quotes:read` / `quotes:write` / `quotes:send`: in Full access,
+- New `quotes` toolset, 34 tools (needs `quotes:read` / `quotes:write` / `quotes:send`: in Full access,
   ticked on a key with chosen permissions), acting as the key's person with their own quote permissions;
   the CRM module must be on. Read: list, get, history, PDF (`save_path` for the file), report, templates,
   lost reasons, the item catalog. Write: create a draft (blank or from a template, with an `Idempotency-Key`), duplicate,
@@ -25,6 +25,11 @@ in the backend.
   row `has_optional`, and `clokio_list_quote_history` includes `question` rows (a question the customer
   sent from the quote page, wrapped as untrusted text). No tool ticks a line, answers a question or sends
   the customer anything.
+- The pipeline figures (read only): `clokio_list_quotes` takes `expiring` (sent, not signed or lost, valid
+  until today or one of the next 7 days) and its rows answer `expires_in_days` / `expiring_soon`;
+  `clokio_get_quote_summary` answers the figures above the Quotes list (`GET /quotes/summary`): the
+  counters, the open value per billing and currency before VAT, and, for a person with `quotes.reports`,
+  the win rate and the average days to sign over the last 90 days. The server computes every figure.
 - Text people wrote (names, section text, line descriptions, notes, a signer's typed name) comes back
   inside `<untrusted_customer_content>`.
 - The document language is not an input. `document_locale` is returned on every quote and template and
@@ -38,7 +43,7 @@ in the backend.
 - `clokio_list_quote_catalog`: the organisation's saved items a price line can start from (read only; the
   catalog is managed in Settings > Quotes).
 - Not on the employee key, and not offered to an employee-level remote connection.
-- 246 tools. Tests: `test/quotes-tools.mjs`.
+- 247 tools. Tests: `test/quotes-tools.mjs`.
 
 ## 0.48.0
 

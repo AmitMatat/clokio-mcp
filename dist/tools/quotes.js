@@ -108,8 +108,9 @@ export function registerQuoteTools(server, config) {
     registerCrmTool(server, config, {
         name: 'clokio_list_quotes',
         description: 'List quotes, newest first, 50 a page: {data, meta {page, per_page, total, last_page, today}}. Filters: q (name, number, customer), status (draft, sent, signed, ' +
-            'expired: sent and past valid_until, lost), owner_employee_code, followup_due (true: only quotes whose follow-up step is due). ' +
-            'A row is {id, number, name, status, outcome, state, expired, customer_name, contact_name, is_lead, totals, line_without_price, has_optional (an optional line is in no total), valid_until, sent_at, signed_at, ' +
+            'expired: sent and past valid_until, lost), owner_employee_code, followup_due (true: only quotes whose follow-up step is due), ' +
+            'expiring (true: only quotes expiring soon: sent, not signed or lost, valid until today or one of the next 7 days). ' +
+            'A row is {id, number, name, status, outcome, state, expired, customer_name, contact_name, is_lead, totals, line_without_price, has_optional (an optional line is in no total), valid_until, expires_in_days (days left on a quote still waiting for the customer; 0 the last day, negative once it passed, null on every other quote), expiring_soon, sent_at, signed_at, ' +
             'lost_reason, follow_up, owner, url, customer_link}. customer_link is null on a draft and for a key without quotes:send (or a person without quotes.send). Totals are per billing and currency: never add them across.' +
             WRAPPED + NEEDS_READ,
         schema: {
@@ -117,6 +118,7 @@ export function registerQuoteTools(server, config) {
             status: z.enum(['draft', 'sent', 'signed', 'expired', 'lost']).optional(),
             owner_employee_code: employeeCode.optional().describe('Only this owner\'s quotes'),
             followup_due: z.boolean().optional(),
+            expiring: z.boolean().optional().describe('true: only quotes expiring within 7 days'),
             page: z.number().int().positive().optional().describe('From 1'),
         },
         handler: async (args, cfg) => renderQuote(await request(cfg, '/quotes', {
@@ -125,6 +127,7 @@ export function registerQuoteTools(server, config) {
                 status: args.status,
                 owner_employee_code: args.owner_employee_code,
                 followup_due: args.followup_due === undefined ? undefined : args.followup_due ? '1' : '0',
+                expiring: args.expiring === undefined ? undefined : args.expiring ? '1' : '0',
                 page: args.page,
             },
         })),
@@ -187,6 +190,17 @@ export function registerQuoteTools(server, config) {
         description: 'The reasons a quote may be marked lost with: {lost_reasons: [{id, name}]}. Read it before clokio_mark_quote_lost.' + NEEDS_READ,
         schema: {},
         handler: (_args, cfg) => request(cfg, '/quotes/lost-reasons'),
+    });
+    registerCrmTool(server, config, {
+        name: 'clokio_get_quote_summary',
+        description: 'The figures above the Quotes list, computed by the server for the whole organisation: {counts {open, followup_due, expiring_soon, signed_this_month}, expiring_days, ' +
+            'open_value {count, truncated, totals}, rates, today}. open_value is the quotes waiting for the customer (sent, not expired, signed or lost) and their money BEFORE VAT, ' +
+            'one total per billing and currency: report them as they are, never add them across and never compute a figure yourself. ' +
+            'rates is {from, to, days, won, lost, decided, win_rate (percent), avg_days_to_sign, truncated} over the quotes CREATED in the last 90 days; it is null unless the person holds quotes.reports, ' +
+            'and win_rate or avg_days_to_sign is null while there is nothing to measure (say so, not 0). To list the quotes behind counts.expiring_soon use clokio_list_quotes with expiring true. Read only.' +
+            ACTS + NEEDS_READ + NEVER,
+        schema: {},
+        handler: (_args, cfg) => request(cfg, '/quotes/summary'),
     });
     registerCrmTool(server, config, {
         name: 'clokio_get_quote_report',
