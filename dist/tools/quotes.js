@@ -119,7 +119,7 @@ export function registerQuoteTools(server, config) {
     // ------------------------------------------------------------------ reads
     registerCrmTool(server, config, {
         name: 'clokio_list_quotes',
-        description: 'List quotes, newest first, 50 a page: {data, meta {page, per_page, total, last_page, today}}. Filters: q (name, number, customer), status (draft, sent, signed, ' +
+        description: 'List quotes, newest first, 50 a page: {data, meta {page, per_page, total, last_page, today}}. Filters: q (the quote number or name, the company name or website, the contact name, the lead company or website, the project name, or a line description), status (draft, sent, signed, ' +
             'expired: sent and past valid_until, lost), owner_employee_code, followup_due (true: only quotes whose follow-up step is due), ' +
             'expiring (true: only quotes expiring soon: sent, not signed or lost, valid until today or one of the next 7 days). ' +
             'A row is {id, number, name, status, outcome, state, expired, customer_name, contact_name, is_lead, totals, line_without_price, has_optional (an optional line is in no total), valid_until, expires_in_days (days left on a quote still waiting for the customer; 0 the last day, negative once it passed, null on every other quote), expiring_soon, sent_at, signed_at, ' +
