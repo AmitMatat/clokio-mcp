@@ -132,6 +132,7 @@ check('history', req(3), ['GET', '/quotes/128/events', '', null]);
 check('pdf', req(4), ['GET', '/quotes/128/pdf', '', null]);
 check('pdf: on disk', existsSync(SAVE) && readFileSync(SAVE).equals(PDF), true);
 check('pdf: an existing file is refused', run.errored(5), true);
+has('pdf: named by the quote number, not attachment.pdf (task #8799)', run.text(4), '"file_name": "Q-2026-0128.pdf"');
 check('templates', req(6), ['GET', '/quotes/templates', '', null]);
 check('template', req(7), ['GET', '/quotes/templates/4', '', null]);
 check('lost reasons', req(8), ['GET', '/quotes/lost-reasons', '', null]);

@@ -304,7 +304,18 @@ export async function downloadHourBankReport(config, projectId, query, opts) {
  * typed name), so inline text comes back inside the untrusted wrapper.
  */
 export async function downloadQuotePdf(config, quoteId, opts) {
-    return downloadCustomerFile(config, `/quotes/${seg(quoteId)}/pdf`, { ...opts, fileName: 'quote.pdf' }, `${appUrlOf(config)}/quotes/${seg(quoteId)}`);
+    const { buffer, contentType, fileName, tooLarge } = await requestRawBytes(config, `/quotes/${seg(quoteId)}/pdf`);
+    // The name is the server's own, built from the quote number (QuotePdf::filename(): letters, digits, - and _),
+    // so it is kept when it has exactly that shape; anything else falls back to quote.pdf (task #8799).
+    const name = fileName && /^[A-Za-z0-9_-]{1,80}\.pdf$/.test(fileName) ? fileName : 'quote.pdf';
+    return renderDownload(config, buffer, contentType, {
+        tooLarge,
+        openUrl: `${appUrlOf(config)}/quotes/${seg(quoteId)}`,
+        savePath: opts.savePath,
+        overwrite: opts.overwrite,
+        fileName: name,
+        wrap: true,
+    });
 }
 /**
  * Inline task media (field report F1): the storage path of an image or

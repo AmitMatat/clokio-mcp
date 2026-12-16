@@ -466,7 +466,7 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
     description:
       'Add a section at the end of a quote: a text section (body is HTML), a pricing section (then add lines with clokio_add_quote_line), or a COPY of a saved text block ' +
       '(text_block_id from clokio_list_quote_text_blocks: a text section holding the block\'s text; then send no type and no body, and title only to override the block\'s). ' +
-      'Without text_block_id, title and type are required. Answers {quote, section_id}.' +
+      'Without text_block_id, title and type are required. Answers {quote, section_id}. Calls sent together land in the order the server receives them: add one at a time and wait for each answer (clokio_reorder_quote_sections / clokio_reorder_quote_lines fix an order).' +
       SIGNED + WRAPPED + NEEDS_WRITE,
     schema: { id: quoteId, ...sectionFields, text_block_id: z.number().int().positive().optional().describe('A saved text block (clokio_list_quote_text_blocks) to copy in as a text section') },
     handler: (args, cfg) => {
@@ -521,7 +521,7 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
     mutates: true,
     description:
       'Add a price line at the end of a PRICING section of a quote. Prices come from the user: never invent a price, a quantity, a currency or a discount ' +
-      '(clokio_list_quote_catalog lists the organisation\'s saved items and their prices). Answers {quote, line_id}.' +
+      '(clokio_list_quote_catalog lists the organisation\'s saved items and their prices). Answers {quote, line_id}. Calls sent together land in the order the server receives them: add one at a time and wait for each answer (clokio_reorder_quote_sections / clokio_reorder_quote_lines fix an order).' +
       SIGNED + WRAPPED + NEEDS_WRITE,
     schema: { id: quoteId, section_id: sectionId, ...lineFields, description: lineFields.description.unwrap() },
     handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}/sections/${seg(args.section_id)}/lines`, 'POST', given(args, 'id', 'section_id')),

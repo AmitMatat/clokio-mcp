@@ -4,7 +4,7 @@
   "description": "Model Context Protocol (MCP) server for Clokio - manage tasks, projects, clients, employees, attendance and documents from Claude and any MCP client.",
   "type": "module",
   "bin": {
-    "clokio-mcp": "dist/index.js"
+    "clokio-mcp": "dist/cli.js"
   },
   "files": [
     "dist",
