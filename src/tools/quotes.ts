@@ -346,7 +346,7 @@ export function registerQuoteTools(server: McpServer, config: ClokioConfig): voi
       customer,
       template_id: templateId.optional(),
       owner_employee_code: employeeCode.optional().describe('Default: the acting person'),
-      valid_until: calendarDate('valid_until').optional().describe('YYYY-MM-DD, not in the past; default from the organisation\'s settings'),
+      valid_until: calendarDate('valid_until').optional().describe('YYYY-MM-DD, not in the past. Default: today plus the organisation\'s "Valid for (days)" (Settings > Quotes); when that is not set, the quote has NO valid-until date and never expires (set one here, or with clokio_extend_quote)'),
       project_id: z.number().int().positive().optional().describe('A project of the quote\'s company that the person may see'),
       design: designKey.optional().describe('The look of the customer\'s page and the PDF: a key of clokio_list_quote_designs. Default: the template\'s, else the organisation\'s'),
       idempotency_key: createKey,
