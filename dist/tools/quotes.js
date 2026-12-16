@@ -19,14 +19,32 @@ const LANGUAGE = ' document_locale is read only: the language and direction of t
     'Hebrew when most of its letters are Hebrew, else English. To get a Hebrew document, write it in Hebrew.';
 const QUOTE = 'A quote is {id, number, name, status (draft|sent|signed), outcome (open|won|lost), state (draft|sent|signed|expired|lost), expired, document_locale, design, valid_until, discount_type, discount_value, vat_rate, content_version, ' +
     'created_at, sent_at, sent_channel, signed_at, owner {employee_code, name}, customer {company, contact, lead, project}, lost, follow_up, views, ' +
-    'sections [{id, title, type: text|pricing, body, is_visible, lines [{id, description, quantity, unit_price, currency, billing, is_optional, is_selected, discount_type, discount_value, discount_amount, total}]}], ' +
+    'sections [{id, title, type: text|pricing, body, is_visible, pick_one, lines [{id, description, quantity, unit_price, currency, billing, kind, is_optional, is_default, is_selected, discount_type, discount_value, discount_amount, total}]}], ' +
     'totals [{billing, currency, subtotal, discount, net, vat_rate, vat, total}], optional_totals [{billing, currency, total}], warnings {blocking, warnings}, signature, can, url, pdf_url, customer_link}. ' +
     'Money is decimal strings per billing (one_time, monthly, annual) and currency: never add them across, and never compute a total yourself, the server does (read it from the answer). ' +
     'A line\'s total is after its own discount. In a total: subtotal (the lines before discounts), discount (the lines\' and the quote\'s), net (before VAT), vat (at vat_rate; null: no VAT is calculated) and total (what the customer pays). ' +
     'The quote\'s own discount as a percent comes off every total, as an amount off one total only, the first total of the quote as offered (one-time before monthly before annual), which an optional line the customer ticks never moves. ' +
     'An optional line (is_optional) is chosen by the CUSTOMER on the quote page before signing: it is in totals only once chosen (is_selected, read only, true only on a signed quote), and optional_totals is what the optional lines in no total would add (after their own discounts, before the quote\'s discount and VAT). No tool ticks an optional line. ' +
+    'A line\'s kind: item (charged), included (shown in grey with "Included", counted in no total) or credit (a positive amount taken OFF the total). ' +
+    'A pricing section with pick_one lets the customer pick ONE of its lines (the options): one counts in the totals, the customer\'s pick at signing, else the default (is_default, shown as Recommended), else the first. ' +
     'customer_link is the SIGNING credential (whoever holds it can sign as the customer): null while the quote is a draft, and null unless the key holds quotes:send and its person quotes.send, so a null on a sent quote means this key may not read it, not that there is no link. Never paste it into a task, a note or a log; give it only to the person sending the quote. Times are UTC; valid_until is a local date.';
 const ANSWERS_QUOTE = ' Answers the quote after the change.';
+/** On every tool that changes what the customer sees. */
+const SENT = ' On a quote already SENT the change is live on the customer\'s link at once (nothing is re-sent): the answer starts with a note saying so; tell the user.';
+const SENT_NOTE = 'NOTE: this quote was already SENT. The customer sees this change on their link now; nothing was re-sent and they were not told. ' +
+    'Tell the user, so they can let the customer know (the quote page shows the team what changed since sending).';
+/** The quote in a write's answer, if any. */
+function quoteOf(res) {
+    if (res === null || typeof res !== 'object')
+        return undefined;
+    const q = res.quote;
+    return q !== null && typeof q === 'object' ? q : undefined;
+}
+/** A content write's answer: the sent note first when the quote was already sent. */
+export function renderEdit(res) {
+    const text = renderQuote(res);
+    return quoteOf(res)?.status === 'sent' ? SENT_NOTE + '\n\n' + text : text;
+}
 const quoteId = z.number().int().positive().describe('The quote id (clokio_list_quotes)');
 const sectionId = z.number().int().positive().describe('A section id of this quote (clokio_get_quote)');
 const lineId = z.number().int().positive().describe('A line id of this quote (clokio_get_quote)');
@@ -44,6 +62,7 @@ const sectionFields = {
     type: z.enum(['text', 'pricing']).optional().describe('text (rich text in body) or pricing (price lines)'),
     body: z.string().max(200000).nullable().optional().describe('HTML for a text section; sanitised on the server, images and other media are removed'),
     is_visible: z.boolean().optional().describe('false hides the section from the customer\'s document'),
+    pick_one: z.boolean().optional().describe('A pricing section only: the customer picks ONE of its lines (the options) on the quote page; only that one counts in the totals. Needs at least two lines'),
 };
 const lineFields = {
     description: z.string().min(1).max(2000).optional().describe('What is sold'),
@@ -52,6 +71,8 @@ const lineFields = {
     currency: z.string().regex(/^[A-Za-z]{3}$/, 'currency must be a 3-letter code').optional().describe('Default: the organisation\'s quote currency'),
     billing: z.enum(['one_time', 'monthly', 'annual']).optional(),
     is_optional: z.boolean().optional().describe('An optional line is offered to the customer, who chooses it on the quote page; it is in the totals only once chosen at signing'),
+    kind: z.enum(['item', 'included', 'credit']).optional().describe('item (default, charged); included (shown with its amount in grey and "Included", counted in no total); credit (send a POSITIVE amount: it is taken off the total; no discount of its own). A total below zero blocks sending'),
+    is_default: z.boolean().optional().describe('In a pick_one section: the option shown as Recommended and counted until the customer picks another. One per section: setting it clears the others'),
     discount_type: z.enum(['percent', 'amount']).nullable().optional().describe('The line\'s own discount: percent of its amount, or a fixed amount off it. null, sent alone, removes the discount'),
     discount_value: z.number().min(0).max(9999999999.99).nullable().optional().describe('With discount_type: 0 to 100 for a percent, an amount otherwise (up to 2 decimals). 0 or null removes the discount'),
 };
@@ -116,6 +137,8 @@ function atLeastOne(body) {
 }
 export function registerQuoteTools(server, config) {
     const send = async (cfg, path, method, body, query) => renderQuote(await request(cfg, path, { method, body, query }));
+    // A write to what the customer sees: warns when the quote was already sent.
+    const edit = async (cfg, path, method, body, query) => renderEdit(await request(cfg, path, { method, body, query }));
     // ------------------------------------------------------------------ reads
     registerCrmTool(server, config, {
         name: 'clokio_list_quotes',
@@ -300,7 +323,7 @@ export function registerQuoteTools(server, config) {
             'discount_type with discount_value is the whole quote\'s discount (after the lines\' own); vat_rate is the VAT percent added to each total (a new quote starts with the organisation\'s rate). ' +
             'A discount and a VAT rate come from the user: never invent one. ' +
             'For sections and lines use the section and line tools; for the date clokio_extend_quote; for the owner clokio_set_quote_owner.' +
-            LANGUAGE + SIGNED + ANSWERS_QUOTE + WRAPPED + NEEDS_WRITE,
+            LANGUAGE + SIGNED + ANSWERS_QUOTE + SENT + WRAPPED + NEEDS_WRITE,
         schema: {
             id: quoteId,
             name: quoteName.optional(),
@@ -311,7 +334,15 @@ export function registerQuoteTools(server, config) {
             vat_rate: z.number().min(0).max(100).nullable().optional().describe('The VAT percent, up to 2 decimals. null or 0: no VAT is calculated'),
             design: designKey.optional().describe('The look of the customer\'s page and the PDF: a key of clokio_list_quote_designs'),
         },
-        handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}`, 'PATCH', atLeastOne(given(args, 'id'))),
+        handler: (args, cfg) => edit(cfg, `/quotes/${seg(args.id)}`, 'PATCH', atLeastOne(given(args, 'id'))),
+    });
+    registerCrmTool(server, config, {
+        name: 'clokio_delete_quote_draft',
+        mutates: 'destructive',
+        description: 'Delete a quote that is still a DRAFT and was never sent. It cannot be undone and its number is not reused. A quote that was sent, signed or lost is a 422: ' +
+            'close it as lost instead (clokio_mark_quote_lost). Ask the user before deleting. Answers {id, deleted: true}.' + NEEDS_WRITE,
+        schema: { id: quoteId },
+        handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}`, 'DELETE'),
     });
     registerCrmTool(server, config, {
         name: 'clokio_extend_quote',
@@ -370,7 +401,7 @@ export function registerQuoteTools(server, config) {
         description: 'Add a section at the end of a quote: a text section (body is HTML), a pricing section (then add lines with clokio_add_quote_line), or a COPY of a saved text block ' +
             '(text_block_id from clokio_list_quote_text_blocks: a text section holding the block\'s text; then send no type and no body, and title only to override the block\'s). ' +
             'Without text_block_id, title and type are required. Answers {quote, section_id}. Calls sent together land in the order the server receives them: add one at a time and wait for each answer (clokio_reorder_quote_sections / clokio_reorder_quote_lines fix an order).' +
-            SIGNED + WRAPPED + NEEDS_WRITE,
+            SIGNED + SENT + WRAPPED + NEEDS_WRITE,
         schema: { id: quoteId, ...sectionFields, text_block_id: z.number().int().positive().optional().describe('A saved text block (clokio_list_quote_text_blocks) to copy in as a text section') },
         handler: (args, cfg) => {
             if (args.text_block_id !== undefined) {
@@ -380,21 +411,21 @@ export function registerQuoteTools(server, config) {
             else if (args.title === undefined || args.type === undefined) {
                 throw new Error('Give title and type, or text_block_id.');
             }
-            return send(cfg, `/quotes/${seg(args.id)}/sections`, 'POST', given(args, 'id'));
+            return edit(cfg, `/quotes/${seg(args.id)}/sections`, 'POST', given(args, 'id'));
         },
     });
     registerCrmTool(server, config, {
         name: 'clokio_update_quote_section',
         mutates: true,
-        description: 'Edit a section of a quote; only what you send changes.' + SIGNED + ANSWERS_QUOTE + WRAPPED + NEEDS_WRITE,
+        description: 'Edit a section of a quote; only what you send changes.' + SIGNED + ANSWERS_QUOTE + SENT + WRAPPED + NEEDS_WRITE,
         schema: { id: quoteId, section_id: sectionId, ...sectionFields },
-        handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}/sections/${seg(args.section_id)}`, 'PATCH', atLeastOne(given(args, 'id', 'section_id'))),
+        handler: (args, cfg) => edit(cfg, `/quotes/${seg(args.id)}/sections/${seg(args.section_id)}`, 'PATCH', atLeastOne(given(args, 'id', 'section_id'))),
     });
     registerCrmTool(server, config, {
         name: 'clokio_delete_quote_section',
         mutates: 'destructive',
         description: 'Delete a section of a quote. A pricing section that holds lines needs a decision: move_lines_to_section_id (another pricing section of the quote) or delete_lines true; ' +
-            'without one the answer is a 422 and nothing is deleted. Ask the user before deleting lines.' + SIGNED + ANSWERS_QUOTE + WRAPPED + NEEDS_WRITE,
+            'without one the answer is a 422 and nothing is deleted. Ask the user before deleting lines.' + SIGNED + ANSWERS_QUOTE + SENT + WRAPPED + NEEDS_WRITE,
         schema: {
             id: quoteId,
             section_id: sectionId,
@@ -404,7 +435,7 @@ export function registerQuoteTools(server, config) {
         handler: (args, cfg) => {
             if (args.move_lines_to_section_id !== undefined && args.delete_lines)
                 throw new Error('Give move_lines_to_section_id or delete_lines, not both.');
-            return send(cfg, `/quotes/${seg(args.id)}/sections/${seg(args.section_id)}`, 'DELETE', undefined, {
+            return edit(cfg, `/quotes/${seg(args.id)}/sections/${seg(args.section_id)}`, 'DELETE', undefined, {
                 move_lines_to_section_id: args.move_lines_to_section_id,
                 delete_lines: args.delete_lines ? '1' : undefined,
             });
@@ -413,44 +444,44 @@ export function registerQuoteTools(server, config) {
     registerCrmTool(server, config, {
         name: 'clokio_reorder_quote_sections',
         mutates: true,
-        description: 'Put a quote\'s sections in a new order: section_ids is EVERY section of the quote, in the order wanted.' + SIGNED + ANSWERS_QUOTE + WRAPPED + NEEDS_WRITE,
+        description: 'Put a quote\'s sections in a new order: section_ids is EVERY section of the quote, in the order wanted.' + SIGNED + ANSWERS_QUOTE + SENT + WRAPPED + NEEDS_WRITE,
         schema: { id: quoteId, section_ids: z.array(z.number().int().positive()).min(1).max(500) },
-        handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}/sections/reorder`, 'POST', { section_ids: args.section_ids }),
+        handler: (args, cfg) => edit(cfg, `/quotes/${seg(args.id)}/sections/reorder`, 'POST', { section_ids: args.section_ids }),
     });
     registerCrmTool(server, config, {
         name: 'clokio_add_quote_line',
         mutates: true,
         description: 'Add a price line at the end of a PRICING section of a quote. Prices come from the user: never invent a price, a quantity, a currency or a discount ' +
             '(clokio_list_quote_catalog lists the organisation\'s saved items and their prices). Answers {quote, line_id}. Calls sent together land in the order the server receives them: add one at a time and wait for each answer (clokio_reorder_quote_sections / clokio_reorder_quote_lines fix an order).' +
-            SIGNED + WRAPPED + NEEDS_WRITE,
+            SIGNED + SENT + WRAPPED + NEEDS_WRITE,
         schema: { id: quoteId, section_id: sectionId, ...lineFields, description: lineFields.description.unwrap() },
-        handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}/sections/${seg(args.section_id)}/lines`, 'POST', given(args, 'id', 'section_id')),
+        handler: (args, cfg) => edit(cfg, `/quotes/${seg(args.id)}/sections/${seg(args.section_id)}/lines`, 'POST', given(args, 'id', 'section_id')),
     });
     registerCrmTool(server, config, {
         name: 'clokio_update_quote_line',
         mutates: true,
         description: 'Edit a price line of a quote; only what you send changes. move_to_section_id moves it to another pricing section of the same quote. ' +
-            'Prices come from the user: never invent one.' + SIGNED + ANSWERS_QUOTE + WRAPPED + NEEDS_WRITE,
+            'Prices come from the user: never invent one.' + SIGNED + ANSWERS_QUOTE + SENT + WRAPPED + NEEDS_WRITE,
         schema: { id: quoteId, line_id: lineId, ...lineFields, move_to_section_id: z.number().int().positive().optional() },
         handler: (args, cfg) => {
             const { move_to_section_id, ...rest } = given(args, 'id', 'line_id');
             const body = atLeastOne({ ...rest, ...(move_to_section_id === undefined ? {} : { section_id: move_to_section_id }) });
-            return send(cfg, `/quotes/${seg(args.id)}/lines/${seg(args.line_id)}`, 'PATCH', body);
+            return edit(cfg, `/quotes/${seg(args.id)}/lines/${seg(args.line_id)}`, 'PATCH', body);
         },
     });
     registerCrmTool(server, config, {
         name: 'clokio_delete_quote_line',
         mutates: 'destructive',
-        description: 'Delete a price line of a quote.' + SIGNED + ANSWERS_QUOTE + WRAPPED + NEEDS_WRITE,
+        description: 'Delete a price line of a quote.' + SIGNED + ANSWERS_QUOTE + SENT + WRAPPED + NEEDS_WRITE,
         schema: { id: quoteId, line_id: lineId },
-        handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}/lines/${seg(args.line_id)}`, 'DELETE'),
+        handler: (args, cfg) => edit(cfg, `/quotes/${seg(args.id)}/lines/${seg(args.line_id)}`, 'DELETE'),
     });
     registerCrmTool(server, config, {
         name: 'clokio_reorder_quote_lines',
         mutates: true,
-        description: 'Put a pricing section\'s lines in a new order: line_ids is EVERY line of the section, in the order wanted.' + SIGNED + ANSWERS_QUOTE + WRAPPED + NEEDS_WRITE,
+        description: 'Put a pricing section\'s lines in a new order: line_ids is EVERY line of the section, in the order wanted.' + SIGNED + ANSWERS_QUOTE + SENT + WRAPPED + NEEDS_WRITE,
         schema: { id: quoteId, section_id: sectionId, line_ids: z.array(z.number().int().positive()).min(1).max(500) },
-        handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}/sections/${seg(args.section_id)}/lines/reorder`, 'POST', { line_ids: args.line_ids }),
+        handler: (args, cfg) => edit(cfg, `/quotes/${seg(args.id)}/sections/${seg(args.section_id)}/lines/reorder`, 'POST', { line_ids: args.line_ids }),
     });
     // -------------------------------------------------------------- templates
     registerCrmTool(server, config, {
@@ -580,9 +611,22 @@ export function registerQuoteTools(server, config) {
             'conversation (url) and sends it, and only that marks the quote sent. The draft\'s text is the organisation\'s own send text with the customer\'s name, the quote\'s ' +
             'name, the organisation\'s name and the link: it never includes prices, and this tool takes no text. A second call answers the same pending draft. ' +
             'Answers {ticket_id, draft_message_id, url, sent: false}. 404 without the Tickets module; 422 with the reason when WhatsApp is not available for this customer ' +
-            '(clokio_get_quote_send_options). There is no email draft tool.' +
+            '(clokio_get_quote_send_options). For email use clokio_draft_quote_email.' +
             ACTS + ' Needs quotes:send AND tickets:write, the person\'s quotes.send and their access to the conversation.' + NEVER,
         schema: { id: quoteId },
         handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}/whatsapp-draft`, 'POST'),
+    });
+    registerCrmTool(server, config, {
+        name: 'clokio_draft_quote_email',
+        mutates: true,
+        description: 'Leave the quote\'s EMAIL as a DRAFT in a new email ticket: the first message is an internal note the customer never sees. NOTHING is sent; a person opens the ticket (url), ' +
+            'checks it and sends it, and only that marks the quote sent by email. It goes to the quote\'s customer (its contact first, then the company\'s people); the subject and text are the ' +
+            'organisation\'s own send texts with the customer\'s name, the quote\'s name, the organisation\'s name and the link: they never include prices, and this tool takes no text. ' +
+            'inbox_id (optional) is one of the person\'s mailboxes; default the first. A second call answers the same pending draft. ' +
+            'Answers {ticket_id, draft_message_id, url, to, subject, sent: false}. 404 without the Tickets module; 422 with the reason when email is not available for this quote ' +
+            '(clokio_get_quote_send_options).' +
+            ACTS + ' Needs quotes:send AND tickets:write, the person\'s quotes.send and their access to the mailbox.' + NEVER,
+        schema: { id: quoteId, inbox_id: z.number().int().positive().optional().describe('One of the acting person\'s mailboxes') },
+        handler: (args, cfg) => send(cfg, `/quotes/${seg(args.id)}/email-draft`, 'POST', given(args, 'id')),
     });
 }

@@ -198,15 +198,15 @@ check('update: a design', req(run.hits.length - 2), ['PATCH', '/quotes/128', '',
 check('template: an own design', req(run.hits.length - 1), ['POST', '/quotes/templates', '', { name: 'Styled', design: 'own-12' }]);
 check('a design that is no key is refused here', run.errored(67), true);
 
-// The tools: 43 of them, the annotations, and the four plain statements.
+// The tools: 45 of them, the annotations, and the four plain statements.
 const names = Object.keys(run.tools).filter((n) => n.includes('quote'));
-check('43 quote tools', names.length, 43);
+check('45 quote tools', names.length, 45);
 // "designs" (the looks list, a read) holds the letters of "sign" and signs nothing.
 check('no tool signs', names.filter((n) => /(?<!de)sign/i.test(n)), []);
-check('no tool is named as a send to the customer', names.filter((n) => /(^|_)(send|email|message)(_|$)/.test(n) && n !== 'clokio_get_quote_send_options'), []);
+check('no tool is named as a send to the customer', names.filter((n) => /(^|_)(send|email|message)(_|$)/.test(n) && !['clokio_get_quote_send_options', 'clokio_draft_quote_email'].includes(n)), []);
 const READS = ['clokio_list_quotes', 'clokio_get_quote', 'clokio_list_quote_history', 'clokio_get_quote_pdf', 'clokio_list_quote_templates', 'clokio_get_quote_template', 'clokio_list_quote_lost_reasons', 'clokio_list_quote_catalog', 'clokio_list_quote_text_blocks', 'clokio_get_quote_task_options', 'clokio_list_quote_designs', 'clokio_get_quote_report', 'clokio_get_quote_summary', 'clokio_get_quote_send_options'];
 check('reads are read only, the rest are not', names.filter((n) => run.tools[n]?.annotations?.readOnlyHint).sort(), [...READS].sort());
-check('deletes are destructive', names.filter((n) => run.tools[n]?.annotations?.destructiveHint).sort(), ['clokio_delete_quote_catalog_item', 'clokio_delete_quote_line', 'clokio_delete_quote_section', 'clokio_delete_quote_text_block']);
+check('deletes are destructive', names.filter((n) => run.tools[n]?.annotations?.destructiveHint).sort(), ['clokio_delete_quote_catalog_item', 'clokio_delete_quote_draft', 'clokio_delete_quote_line', 'clokio_delete_quote_section', 'clokio_delete_quote_text_block']);
 for (const n of names) {
   has(`${n}: cannot sign`, run.tools[n]?.description, 'cannot sign a quote');
   has(`${n}: never messages the customer`, run.tools[n]?.description, 'never send the customer a message');

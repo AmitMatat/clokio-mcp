@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.51.0
+
+Quotes (task #8799). **Backend dependency:** the backend's quotes Public API with line `kind` /
+`is_default`, section `pick_one` and `POST /quotes/{id}/email-draft` (branch `feature/quotes`); an older
+backend refuses the new fields (422) and answers 404 to the email draft.
+
+- `clokio_draft_quote_email`: leaves the quote's email as a DRAFT in a new email ticket (a note the customer
+  never sees). Nothing is sent: a person sends it from the ticket, and only that marks the quote sent by
+  email. The tool takes no text, so no price can reach the draft. Needs `quotes:send` and `tickets:write`.
+- `clokio_delete_quote_draft`: deletes a quote that is still a draft and was never sent (anything else is a
+  422 from the server). Destructive; the model is told to ask first.
+- Lines take `kind` (`item`, `included`: shown in grey and counted nowhere, `credit`: a positive amount taken
+  off the total) and `is_default`; pricing sections take `pick_one` (the customer picks one option). Also on
+  template sections and lines.
+- An edit of a quote already SENT answers with a note first: the change is live on the customer's link and
+  nothing was re-sent, so the user should tell the customer.
+- Still no tool signs a quote or sends the customer a message.
+- 258 tools (45 in `quotes`). Tests: `test/quotes-8799-tools.mjs`.
+
 ## 0.50.0
 
 Quotes: the item catalog, saved text blocks and tasks from a signed quote. **Backend dependency:** the

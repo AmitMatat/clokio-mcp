@@ -93,7 +93,7 @@ acting. An explicit code on a tool call always takes precedence.
 
 Optional: set `CLOKIO_TOOLSETS` to register only the tool groups you need, e.g.
 `CLOKIO_TOOLSETS=tasks`. This cuts the per-session tool-list cost - a
-task-focused session drops from 256 tools to 48. Optional groups are `tasks`,
+task-focused session drops from 258 tools to 48. Optional groups are `tasks`,
 `employees`, `attendance` (which includes leave, time entries and logging time), `docs`,
 `tickets`, `invoices` (read only: needs `invoices:read` and billing access),
 `crm` (needs `crm:read` / `crm:write`), `todos` (needs `todos:read` / `todos:write`;
@@ -106,7 +106,7 @@ through it.
 
 ## Tools
 
-256 tools across thirteen areas. Read-only tools carry the MCP `readOnlyHint`; writes
+258 tools across thirteen areas. Read-only tools carry the MCP `readOnlyHint`; writes
 are marked mutating (deletes are `destructive`).
 
 | Area | Tools |
@@ -194,7 +194,7 @@ answer 404).
 
 ## Quotes
 
-The `quotes` toolset works on quotes for customers over `/api/v1/quotes` (43 tools). The key acts as one
+The `quotes` toolset works on quotes for customers over `/api/v1/quotes` (45 tools). The key acts as one
 person (its acts-as employee, else its issuer) with that person's own permissions, and the organisation's
 CRM module must be on. Scopes: `quotes:read`, `quotes:write`, `quotes:send` (in Full access; a key with
 chosen permissions must tick them).
@@ -205,7 +205,10 @@ What these tools never do:
   the API has no sign route.
 - **They do not message the customer.** `clokio_mark_quote_sent` records that a quote went out and answers
   the customer link for a person to pass on. `clokio_draft_quote_whatsapp` leaves a draft note on the
-  customer's WhatsApp conversation; a person opens it and sends it (it also needs `tickets:write`).
+  customer's WhatsApp conversation, and `clokio_draft_quote_email` the quote's email as a draft in a new email
+  ticket; a person opens it and sends it (both also need `tickets:write`).
+- **An edit of a quote already sent says so.** The change is live on the customer's link and nothing is
+  re-sent: the answer starts with a note, so the user can tell the customer.
 - **They do not hand out the customer link to a read-only key.** `customer_link` is the signing credential:
   it is `null` on a draft, and `null` unless the key holds `quotes:send` and its person `quotes.send`.
 - **A draft never includes prices.** Its text is the organisation's own send text with the customer's name,
@@ -219,12 +222,12 @@ What these tools never do:
 | Tools | |
 |-------|--|
 | Read | `clokio_list_quotes`, `clokio_get_quote`, `clokio_list_quote_history`, `clokio_get_quote_pdf` (text inline, or the file with `save_path`), `clokio_get_quote_summary` (the figures above the Quotes list: counts, open value per currency before VAT, and for a person with `quotes.reports` the win rate and time to sign), `clokio_get_quote_report` (needs the person's `quotes.reports`), `clokio_list_quote_templates`, `clokio_get_quote_template`, `clokio_list_quote_lost_reasons`, `clokio_list_quote_catalog` (the saved items a price line can start from; `include_inactive` for the switched-off ones), `clokio_list_quote_text_blocks` (saved texts such as payment terms) |
-| The quote | `clokio_create_quote`, `clokio_duplicate_quote`, `clokio_update_quote`, `clokio_extend_quote`, `clokio_set_quote_owner` (`quotes.reassign`), `clokio_mark_quote_lost`, `clokio_reopen_quote` |
-| Content | `clokio_add_quote_section` (`text_block_id` copies a saved text block in), `clokio_update_quote_section`, `clokio_delete_quote_section`, `clokio_reorder_quote_sections`, `clokio_add_quote_line`, `clokio_update_quote_line`, `clokio_delete_quote_line`, `clokio_reorder_quote_lines` |
+| The quote | `clokio_create_quote`, `clokio_duplicate_quote`, `clokio_update_quote`, `clokio_delete_quote_draft` (a draft never sent), `clokio_extend_quote`, `clokio_set_quote_owner` (`quotes.reassign`), `clokio_mark_quote_lost`, `clokio_reopen_quote` |
+| Content | `clokio_add_quote_section` (`text_block_id` copies a saved text block in), `clokio_update_quote_section`, `clokio_delete_quote_section`, `clokio_reorder_quote_sections`, `clokio_add_quote_line`, `clokio_update_quote_line` (a line's `kind`: item, included or credit; `is_default` in a `pick_one` section), `clokio_delete_quote_line`, `clokio_reorder_quote_lines` |
 | Follow-up | `clokio_complete_quote_follow_up` (records what a person did), `clokio_set_quote_follow_up_paused` |
 | Templates (`quotes.templates`) | `clokio_create_quote_template`, `clokio_update_quote_template`, `clokio_archive_quote_template`, `clokio_save_quote_as_template` |
 | Catalog and text blocks (`quotes.templates`) | `clokio_add_quote_catalog_item`, `clokio_update_quote_catalog_item` (`is_active: false` stops suggesting it), `clokio_delete_quote_catalog_item`, `clokio_save_quote_text_block`, `clokio_delete_quote_text_block` |
-| Sending | `clokio_get_quote_send_options`, `clokio_mark_quote_sent`, `clokio_draft_quote_whatsapp` |
+| Sending | `clokio_get_quote_send_options`, `clokio_mark_quote_sent`, `clokio_draft_quote_whatsapp`, `clokio_draft_quote_email` |
 | Tasks from a signed quote (also `tasks:read` / `tasks:write`, the person's `tasks.create`, the Projects module) | `clokio_get_quote_task_options`, `clokio_create_quote_tasks` (one task, or one per signed line; with an `Idempotency-Key`; a task never carries a price) |
 
 Money comes back as decimal strings per billing kind (`one_time`, `monthly`, `annual`) and currency, never
