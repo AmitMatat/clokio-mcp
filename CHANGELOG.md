@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.52.0
+
+Recurring tasks that count from the day the work was done (tasks #9093, #9361). **Backend dependency:** the
+backend's `recurrence_after_done` on `POST /tasks` and `PATCH /tasks/{id}` and `recurrence.after_done` on the
+task (branch `feature/recurring-after-done`); an older backend ignores the field, and the tool then says so
+in its answer instead of reporting a setting that was not saved.
+
+- `recurrence.count_from` on `clokio_create_task` and `clokio_update_task`: `calendar` (the default, a copy on
+  each date the rule names while the template sits in a done status) or `done` (the next task is made the
+  moment the open one is moved to a done status, due that day plus one interval; never two open tasks).
+- With `count_from: "done"` the interval is `every` days / weeks / months (`quarterly` = 3 months,
+  `semiannual` = 6 months, `yearly` = 1 year). A weekday, a day of the month or an anchor is refused there
+  with a sentence: the next due date follows the done date.
+- A task's `recurrence.after_done` says which kind the series is.
+- 258 tools. Tests: `test/recurrence.mjs`.
+
 ## 0.51.0
 
 Quotes (task #8799). **Backend dependency:** the backend's quotes Public API with line `kind` /

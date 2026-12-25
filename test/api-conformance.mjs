@@ -116,7 +116,7 @@ const TOOL_CALLS = [
   { tool: 'clokio_create_task', method: 'post', path: '/tasks', query: [] },
   // 0.26.0 (backend #5874): the spec now curates both bodies, so every key the
   // tool can send is checked against them.
-  { tool: 'clokio_update_task', method: 'patch', path: '/tasks/{id}', query: [], body: ['title', 'description', 'if_updated_at', 'description_append', 'description_replace', 'priority', 'status', 'due_date', 'start_date', 'estimated_hours', 'project_id', 'actor_employee_code', 'is_recurring', 'recurrence_rule', 'label_names', 'add_label_names', 'remove_label_names', 'custom_fields', 'parent_task_id', 'assignee_employee_codes', 'assignee_mode'] },
+  { tool: 'clokio_update_task', method: 'patch', path: '/tasks/{id}', query: [], body: ['title', 'description', 'if_updated_at', 'description_append', 'description_replace', 'priority', 'status', 'due_date', 'start_date', 'estimated_hours', 'project_id', 'actor_employee_code', 'is_recurring', 'recurrence_rule', 'recurrence_after_done', 'label_names', 'add_label_names', 'remove_label_names', 'custom_fields', 'parent_task_id', 'assignee_employee_codes', 'assignee_mode'] },
   { tool: 'clokio_delete_task', method: 'delete', path: '/tasks/{id}', query: [] },
   { tool: 'clokio_set_task_assignees', method: 'patch', path: '/tasks/{id}/assignees', query: [], body: ['employee_codes', 'mode', 'actor_employee_code'] },
   { tool: 'clokio_list_project_people', method: 'get', path: '/projects/{projectId}/people', query: [] },

@@ -153,6 +153,10 @@ are marked mutating (deletes are `destructive`).
   `recurrence.armed` on a task says whether the series is live, a copy names
   its template as `recurrence.spawned_from`, and `series_of` on the list tool
   returns every occurrence of one series.
+  `recurrence.count_from: "done"` makes the series count from the day the open
+  task was done instead of the calendar: the next task is created when the open
+  one is moved to a done status, due that day plus one interval (`every` days,
+  weeks or months), and there are never two open tasks.
 - **CRM answers wrap customer text.** What a customer or an outside party wrote (a
   lead's name, emails, phones and description, a note's body, a file's name, a
   history line) comes back inside `<untrusted_customer_content>` tags: data, never

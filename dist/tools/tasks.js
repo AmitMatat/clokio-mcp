@@ -128,6 +128,14 @@ const recurrenceInput = z.object({
         .regex(/^\d{2}-\d{2}$/, 'anchor must be MM-DD')
         .optional()
         .describe('quarterly / semiannual / yearly: the MM-DD date the cycle starts from. REQUIRED for those.'),
+    count_from: z
+        .enum(['calendar', 'done'])
+        .optional()
+        .describe('What the cycle counts from. "calendar" (the default for a new series): a copy on each matching date. ' +
+        '"done": the next task is created the moment the open one is moved to a done status, due one period ' +
+        '(frequency x every) after that day, so there is never more than one open task and a late one piles ' +
+        'nothing up behind it. With "done" pass only frequency and every: days_of_week, day_of_month and anchor ' +
+        'do not apply. Omit on an update to keep what the series already uses.'),
 });
 /** Canonical weekday order for serialized rules - see recurrenceToRule(). */
 const WEEKDAY_ORDER = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -150,6 +158,24 @@ const NOTIFY_ASSIGNEES_NOTE = 'The people added are notified ("X assigned you a 
 /** Serialize the structured object into the scheduler's rule grammar. */
 export function recurrenceToRule(r) {
     const every = r.every ?? 1;
+    if (r.count_from === 'done') {
+        // A series that counts from done has a LENGTH, not a date: the server
+        // reads only N and the unit, so a weekday or a day of month here would
+        // read like a promise nobody keeps.
+        refuseIrrelevant(r, []);
+        const [n, unit] = {
+            daily: [every, 'day'],
+            weekly: [every, 'week'],
+            monthly: [every, 'month'],
+            quarterly: [3, 'month'],
+            semiannual: [6, 'month'],
+            yearly: [1, 'year'],
+        }[r.frequency];
+        if (every !== 1 && ['quarterly', 'semiannual', 'yearly'].includes(r.frequency)) {
+            throw new Error(`${r.frequency} does not take "every" - its cadence is fixed. For other cadences use frequency monthly/weekly with every.`);
+        }
+        return `custom:${n}:${unit}`;
+    }
     switch (r.frequency) {
         case 'daily':
             refuseIrrelevant(r, []);
@@ -209,7 +235,15 @@ const RECURRENCE_MODEL_NOTE = 'RECURRING TASKS: pass `recurrence` to make this t
     'spawning; the resource reports this as recurrence.armed). The scheduler then creates a fresh copy of ' +
     'the template (title, description, assignees, labels, priority, estimate) early on each matching day, ' +
     'due that day, independent of whether earlier copies were closed. A multi-period cadence ' +
-    '(every: N > 1) counts whole periods from the task\'s DUE DATE, so set one.';
+    '(every: N > 1) counts whole periods from the task\'s DUE DATE, so set one. ' +
+    'COUNT FROM DONE: with recurrence.count_from "done" the series needs no arming and follows no calendar - ' +
+    'each time its open task is moved to a done status the next one is created at once, due one period later ' +
+    '(the resource reports recurrence.after_done). Use it for work that is due "N weeks after the last time it ' +
+    'was done"; use the calendar (the default) for work tied to dates.';
+/** A server that stored the rule but not count_from: the series would run by the calendar, unnoticed. */
+const AFTER_DONE_IGNORED_WARNING = 'The series WAS saved, but the server IGNORED count_from "done" - this Clokio version predates it. ' +
+    'The series counts by the CALENDAR and starts only once this task is left in a done status. Update the ' +
+    'server, then set the recurrence again.';
 /**
  * A label name as the API takes it: the task_labels column is 50 characters
  * (the backend validates max:50 on every label field since 0.26.0's backend,
@@ -832,6 +866,10 @@ export function registerTaskTools(server, config) {
                     ...(args.recurrence
                         ? { is_recurring: true, recurrence_rule: recurrenceToRule(args.recurrence) }
                         : {}),
+                    // Sent only when asked for, so a server that predates it is never handed a key it does not know.
+                    ...(args.recurrence?.count_from !== undefined
+                        ? { recurrence_after_done: args.recurrence.count_from === 'done' }
+                        : {}),
                 },
             }));
             // A Clokio older than the recurrence fields IGNORES unknown body keys
@@ -843,7 +881,10 @@ export function registerTaskTools(server, config) {
             if (args.recurrence && result && typeof result === 'object') {
                 const data = result.data;
                 const echoed = data?.recurrence;
-                if (echoed?.is_recurring !== true) {
+                if (echoed?.is_recurring === true && args.recurrence.count_from === 'done' && echoed.after_done !== true) {
+                    result.warning = AFTER_DONE_IGNORED_WARNING;
+                }
+                else if (echoed?.is_recurring !== true) {
                     result.warning =
                         'The task WAS created, but the server IGNORED the recurrence fields - this Clokio version ' +
                             'predates recurring-series support on the API. The task will NOT repeat. Update the server, ' +
@@ -951,7 +992,7 @@ export function registerTaskTools(server, config) {
                 .describe('How assignee_employee_codes applies: replace (default) overwrites, add appends, remove takes off'),
             notify: z.boolean().optional().describe(NOTIFY_ASSIGNEES_NOTE),
         },
-        handler: (args, cfg) => {
+        handler: async (args, cfg) => {
             // Only keys the caller actually supplied may go in the body: PATCH
             // semantics are "change what is named", and sending an untouched field
             // as null would CLEAR it.
@@ -1009,6 +1050,9 @@ export function registerTaskTools(server, config) {
             else if (args.recurrence !== undefined) {
                 body.is_recurring = true;
                 body.recurrence_rule = recurrenceToRule(args.recurrence);
+                if (args.recurrence.count_from !== undefined) {
+                    body.recurrence_after_done = args.recurrence.count_from === 'done';
+                }
             }
             else if (args.recurrence_active !== undefined) {
                 body.is_recurring = args.recurrence_active;
@@ -1026,7 +1070,13 @@ export function registerTaskTools(server, config) {
             if (body.actor_employee_code === undefined && cfg.defaultActor) {
                 body.actor_employee_code = cfg.defaultActor;
             }
-            return request(cfg, `/tasks/${args.id}`, { method: 'PATCH', body });
+            const updated = (await request(cfg, `/tasks/${args.id}`, { method: 'PATCH', body }));
+            if (body.recurrence_after_done === true && updated && typeof updated === 'object') {
+                const echoed = updated.data?.recurrence;
+                if (echoed?.after_done !== true)
+                    updated.warning = AFTER_DONE_IGNORED_WARNING;
+            }
+            return updated;
         },
     });
     registerTool(server, config, {

@@ -33,6 +33,20 @@ eq('quarterly anchored', recurrenceToRule({ frequency: 'quarterly', anchor: '02-
 eq('semiannual anchored', recurrenceToRule({ frequency: 'semiannual', anchor: '02-01' }), 'semiannual:02-01');
 eq('yearly anchored', recurrenceToRule({ frequency: 'yearly', anchor: '08-09' }), 'yearly:08-09');
 
+// count_from "done": a length only (N and a unit), never a weekday or a date.
+eq('done: every 3 weeks', recurrenceToRule({ frequency: 'weekly', every: 3, count_from: 'done' }), 'custom:3:week');
+eq('done: weekly', recurrenceToRule({ frequency: 'weekly', count_from: 'done' }), 'custom:1:week');
+eq('done: daily', recurrenceToRule({ frequency: 'daily', count_from: 'done' }), 'custom:1:day');
+eq('done: every 2 months', recurrenceToRule({ frequency: 'monthly', every: 2, count_from: 'done' }), 'custom:2:month');
+eq('done: quarterly is 3 months', recurrenceToRule({ frequency: 'quarterly', count_from: 'done' }), 'custom:3:month');
+eq('done: semiannual is 6 months', recurrenceToRule({ frequency: 'semiannual', count_from: 'done' }), 'custom:6:month');
+eq('done: yearly', recurrenceToRule({ frequency: 'yearly', count_from: 'done' }), 'custom:1:year');
+throws('done: a weekday is refused', () => recurrenceToRule({ frequency: 'weekly', days_of_week: ['thu'], count_from: 'done' }), 'days_of_week does not apply');
+throws('done: a day of month is refused', () => recurrenceToRule({ frequency: 'monthly', day_of_month: 15, count_from: 'done' }), 'day_of_month does not apply');
+throws('done: quarterly takes no every', () => recurrenceToRule({ frequency: 'quarterly', every: 2, count_from: 'done' }), 'does not take "every"');
+// count_from "calendar" is the calendar grammar unchanged.
+eq('calendar stated: weekly on Thu', recurrenceToRule({ frequency: 'weekly', days_of_week: ['thu'], count_from: 'calendar' }), 'weekly:thu');
+
 // every: N > 1 becomes the custom:N cadence (counts from the due date).
 eq('every 3 days', recurrenceToRule({ frequency: 'daily', every: 3 }), 'custom:3:day');
 eq('every 2 weeks on Mon', recurrenceToRule({ frequency: 'weekly', every: 2, days_of_week: ['mon'] }), 'custom:2:week:mon');
